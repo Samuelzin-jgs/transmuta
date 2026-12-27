@@ -1164,7 +1164,7 @@ impl App {
         }
         if self.credits {
             let marks = ["|---|---|---|---|---|\n", "**", "`", "## ", "# ", "| ", " |"];
-            let text = marks.iter().fold(include_str!("../CREDITOS.md").to_string(), |t, m| t.replace(m, if *m == "| " { "   " } else { "" }));
+            let text = marks.iter().fold(include_str!("../CREDITS.md").to_string(), |t, m| t.replace(m, if *m == "| " { "   " } else { "" }));
             let closed = egui::Modal::new(egui::Id::unique("credits")).show(ctx, |ui| {
                 ui.set_width(760.0);
                 egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
