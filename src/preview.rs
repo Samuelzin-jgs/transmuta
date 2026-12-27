@@ -17,11 +17,15 @@ pub struct Preview {
     fps: f64,
     frame: u32,
     pictures: Option<(TextureHandle, TextureHandle)>,
+    /// Pixel aspect ratios of the two.
+    pars: [f32; 2],
     /// The frame is wanted but was not asked for yet.
     wanted: bool,
     /// Asked for and not here yet. Never two at once: while dragging, only the newest place counts.
     waiting: Option<Instant>,
     pub playing: bool,
+    /// When the frames of the last second of playing came.
+    shown: Vec<Instant>,
     /// When the next frame is to be shown.
     due: Instant,
     mode: Mode,
@@ -62,9 +66,11 @@ impl Preview {
             fps: 0.0,
             frame: 0,
             pictures: None,
+            pars: [1.0; 2],
             wanted: false,
             waiting: None,
             playing: false,
+            shown: vec![],
             due: Instant::now(),
             mode: Mode::Split,
             split: 0.5,
@@ -78,10 +84,19 @@ impl Preview {
         *self = Preview { detached: self.detached, mode: self.mode, split: self.split, frames, fps, frame: frames / 2, ..Self::new() };
     }
 
-    pub fn received(&mut self, ctx: &egui::Context, before: ColorImage, after: ColorImage) {
+    pub fn received(&mut self, ctx: &egui::Context, before: ColorImage, after: ColorImage, pars: [f32; 2]) {
         self.waiting = None;
-        let load = |n: &str, i| ctx.load_texture(n, i, egui::TextureOptions::LINEAR);
+        self.pars = pars;
+        let now = Instant::now();
+        self.shown.retain(|t| self.playing && now - *t < Duration::from_secs(1));
+        self.shown.push(now);
+        let load = |n: &str, i| ctx.load_texture(n, i, egui::TextureOptions::NEAREST);
         self.pictures = Some((load("before", before), load("after", after)));
+    }
+
+    /// Renders the frame on screen again.
+    pub fn refresh(&mut self) {
+        self.wanted |= self.pictures.is_some();
     }
 
     pub fn failed(&mut self) {
@@ -110,6 +125,12 @@ impl Preview {
         self.wanted = false;
         self.waiting = Some(Instant::now());
         Some((self.frame, self.playing))
+    }
+
+    /// Frames per second of the last second of playing.
+    fn speed(&self) -> Option<f64> {
+        let time = (*self.shown.last()? - self.shown[0]).as_secs_f64();
+        (self.playing && time > 0.0).then(|| (self.shown.len() - 1) as f64 / time)
     }
 
     fn go(&mut self, frame: i64) {
@@ -173,6 +194,10 @@ impl Preview {
             }
             ui.label(RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).small().weak());
             ui.label(format!("{} / {}", self.time(self.frame), self.time(last)));
+            if let Some(fps) = self.speed() {
+                let text = RichText::new(format!("{fps:.1} fps"));
+                ui.label(if fps < self.fps * 0.95 { text.color(ACCENT) } else { text }).on_hover_text("Speed of the preview now. Orange: slower than the video's own frame rate.");
+            }
         });
     }
 
@@ -218,17 +243,18 @@ impl Preview {
                 let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 p.with_clip_rect(clip.intersect(area)).image(t.id(), rect, all, Color32::WHITE);
             };
-            let of = |t: &TextureHandle, place: Rect| self.view.rect(place, t.resolution_vec2());
+            let of = |t: &TextureHandle, par: f32, place: Rect| self.view.rect(place, t.resolution_vec2() * vec2(par, 1.0));
+            let [par, new_par] = self.pars;
             match self.mode {
-                Mode::Original => draw(before, area, of(before, area)),
-                Mode::Processed => draw(after, area, of(after, area)),
+                Mode::Original => draw(before, area, of(before, par, area)),
+                Mode::Processed => draw(after, area, of(after, new_par, area)),
                 Mode::Side => {
-                    draw(before, places[0], of(before, places[0]));
-                    draw(after, places[1], of(after, places[1]));
+                    draw(before, places[0], of(before, par, places[0]));
+                    draw(after, places[1], of(after, new_par, places[1]));
                 }
                 Mode::Split => {
                     // Both in the same place, also when the result has another size.
-                    let rect = of(after, area);
+                    let rect = of(after, new_par, area);
                     draw(before, area.with_max_x(line), rect);
                     draw(after, area.with_min_x(line), rect);
                 }
@@ -294,6 +320,7 @@ mod tests {
         let picture = || ColorImage::filled([2, 2], Color32::RED);
         let mut p = Preview::new();
         p.open(12, 25.0);
+        p.refresh();
         assert_eq!(p.request(&ctx), None);
         p.go(3);
         assert_eq!(p.request(&ctx), Some((3, false)));
@@ -301,12 +328,18 @@ mod tests {
         p.go(5);
         p.go(10);
         assert_eq!(p.request(&ctx), None);
-        p.received(&ctx, picture(), picture());
+        p.received(&ctx, picture(), picture(), [1.0; 2]);
         assert_eq!(p.request(&ctx), Some((10, false)));
-        p.received(&ctx, picture(), picture());
+        p.received(&ctx, picture(), picture(), [1.0; 2]);
+        p.refresh();
+        assert_eq!(p.request(&ctx), Some((10, false)));
+        p.received(&ctx, picture(), picture(), [1.0; 2]);
         p.playing = true;
         assert_eq!(p.request(&ctx), Some((11, true)));
-        p.received(&ctx, picture(), picture());
+        p.received(&ctx, picture(), picture(), [1.0; 2]);
+        let now = Instant::now();
+        p.shown = (0..=20).map(|i| now + Duration::from_millis(i * 40)).collect();
+        assert!((p.speed().unwrap() - 25.0).abs() < 0.01);
         p.due = Instant::now();
         assert_eq!((p.request(&ctx), p.playing), (None, false));
     }

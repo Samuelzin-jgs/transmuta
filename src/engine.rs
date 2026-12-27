@@ -40,7 +40,10 @@ pub enum Msg {
     Model(String, Vec<Field>),
     Jobs(Vec<Run>),
     Progress { percent: f32, fps: f32, rest: String, app: String },
-    Preview { before: ColorImage, after: ColorImage },
+    /// `pars`: the pixel aspect ratio of each picture.
+    Preview { before: ColorImage, after: ColorImage, pars: [f32; 2] },
+    /// Frames per second of the result, and whether that is certain.
+    Rate { fps: f64, sure: bool },
     Script(String),
     Dialog(Option<Dialog>),
     Picked { output: bool, path: PathBuf },
@@ -481,7 +484,7 @@ impl Worker {
             let img = image::open(png).map_err(|e| e.to_string())?.to_rgba8();
             Ok(ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img))
         };
-        self.out.send(Msg::Preview { before: load("original")?, after: load("filtered")? });
+        self.out.send(Msg::Preview { before: load("original")?, after: load("filtered")?, pars: [1.0; 2] });
         Ok(())
     }
 }

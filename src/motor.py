@@ -666,13 +666,14 @@ def main():
 
 
 def serve(clips):
-    """Answers each frame number on stdin with the original and the result: "width height width height", then the RGB bytes of both."""
+    """Answers each frame number on stdin with the original and the result: "width height width height fps" (the rate of the result, as two numbers), then the RGB bytes of both."""
     import numpy
 
     # Plugins may print; that must not end up among the pictures.
     answer = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     total = clips[0].num_frames
+    rate = (clips[1].fps.numerator, clips[1].fps.denominator)
     clips = [convert(c, vs.RGB24) for c in clips]
     ahead, last = {}, None
     for line in sys.stdin:
@@ -681,7 +682,7 @@ def serve(clips):
         wanted = range(n, min(n + (8 if last == n - 1 else 1), total))
         ahead = {i: ahead.get(i) or [c.get_frame_async(min(i * c.num_frames // total, c.num_frames - 1)) for c in clips] for i in wanted}
         frames = [f.result() for f in ahead.pop(n)]
-        answer.write(b"%d %d %d %d\n" % tuple(v for f in frames for v in (f.width, f.height)))
+        answer.write(b"%d %d %d %d %d %d\n" % (*(v for f in frames for v in (f.width, f.height)), *rate))
         for f in frames:
             answer.write(numpy.dstack([numpy.asarray(f[p]) for p in range(3)]).tobytes())
         answer.flush()

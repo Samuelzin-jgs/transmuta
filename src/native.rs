@@ -406,6 +406,7 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
     out.send(Msg::Ready { version: "own engine".into() });
     let watcher = out.clone();
     std::thread::spawn(move || queue::watch(watcher));
+    let mut rate = None;
     loop {
         let cmd = match rx.recv_timeout(std::time::Duration::from_secs(60)) {
             Ok(c) => c,
@@ -440,6 +441,13 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
             out.send(Msg::Notice { error: true, text: text.split("\n\n").next().unwrap_or("").into() });
         }
         out.send(Msg::Busy(None));
+        let new = n.result_fps();
+        if new != rate {
+            rate = new;
+            if let Some((fps, sure)) = new {
+                out.send(Msg::Rate { fps, sure });
+            }
+        }
         if quit {
             return out.send(Msg::Closed);
         }
@@ -491,6 +499,8 @@ fn failure(status: ExitStatus, err: &str, args: &[&str]) -> String {
 /// The helper with one script loaded, so that playing and searching do not load it again for every frame.
 struct Player {
     script: String,
+    /// Frames per second of the result, known from the first frame on. 0 if it varies.
+    fps: f64,
     child: Child,
     ask: ChildStdin,
     answer: BufReader<ChildStdout>,
@@ -502,7 +512,8 @@ impl Player {
         let mut head = String::new();
         self.answer.read_line(&mut head)?;
         let sizes: Vec<usize> = head.split_whitespace().filter_map(|n| n.parse().ok()).collect();
-        let [a, b, c, d] = sizes[..] else { return Err(std::io::ErrorKind::UnexpectedEof.into()) };
+        let [a, b, c, d, num, den] = sizes[..] else { return Err(std::io::ErrorKind::UnexpectedEof.into()) };
+        self.fps = num as f64 / den.max(1) as f64;
         let mut picture = |w: usize, h: usize| {
             let mut rgb = vec![0; w * h * 3];
             self.answer.read_exact(&mut rgb).map(|_| ColorImage::from_rgb([w, h], &rgb))
@@ -1098,6 +1109,25 @@ impl Native {
         Ok((w, h, par))
     }
 
+    /// Frames per second of the result, and whether that is certain: any filter may change it, and only the preview tells.
+    fn result_fps(&self) -> Option<(f64, bool)> {
+        let m = self.media.as_ref()?;
+        let source = m.video.fps.0 as f64 / m.video.fps.1.max(1) as f64;
+        if self.encoder().is_none() {
+            return Some((source, true));
+        }
+        if let Some((n, d)) = ["changeFps", "assumeFps"].iter().find_map(|f| rate(self.given(FILTER, f)?).ok()) {
+            return Some((n as f64 / d as f64, true));
+        }
+        let script = self.script(m, true).ok()?.0;
+        if let Some(p) = self.player.as_ref().filter(|p| p.script == script && p.fps > 0.0) {
+            return Some((p.fps, true));
+        }
+        let double = self.on(FILTER, "vsUseQTGMC") && self.get(FILTER, "vsQTGMC:fps") == "double";
+        let others = self.models[FILTER].iter().any(|f| f.name.starts_with("vsUse") && f.name != "vsUseQTGMC" && f.value == "true");
+        Some((source * if double { 2.0 } else { 1.0 }, !others))
+    }
+
     /// The VapourSynth script, and whether it does anything that FFmpeg alone would not.
     fn script(&self, m: &Media, preview: bool) -> Res<(String, bool)> {
         let v = &m.video;
@@ -1208,6 +1238,7 @@ impl Native {
     fn preview(&mut self, frame: u32) -> Res<()> {
         let m = self.media.as_ref().ok_or("Open a video first")?;
         let script = self.script(m, true)?.0;
+        let pars = [m.video.par, self.shape(m)?.2].map(|(w, h)| w as f32 / h as f32);
         let dir = data_dir().join("previa");
         let (file, log) = (dir.join("script.vpy"), dir.join("log"));
         let args = ["serve", &file.to_string_lossy()];
@@ -1221,11 +1252,11 @@ impl Native {
                 c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(fs::File::create(&log).map_err(err)?);
                 let mut child = c.spawn().map_err(|e| format!("Could not start VapourSynth: {e}"))?;
                 let (ask, answer) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
-                Player { script, child, ask, answer }
+                Player { script, fps: 0.0, child, ask, answer }
             }
         };
         match player.frame(frame) {
-            Ok([before, after]) => self.out.send(Msg::Preview { before, after }),
+            Ok([before, after]) => self.out.send(Msg::Preview { before, after, pars }),
             Err(_) => {
                 let status = player.child.wait().map_err(err)?;
                 return Err(failure(status, &String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()), &args));
@@ -1270,12 +1301,20 @@ impl Native {
         let (script, needed) = self.script(m, false)?;
         let mut frames = m.video.frames;
         let piped = needed && !copy;
+        let mut info = Value::Null;
         if piped {
             let file = dir.join("script.vpy");
             fs::write(&file, &script).map_err(|e| e.to_string())?;
             // Finds a filter that does not fit before the job starts, not hours later in the queue.
-            let info: Value = serde_json::from_slice(&motor(self.number(JOBS, "memory"), &["info", &file.to_string_lossy()])?).map_err(|e| e.to_string())?;
+            info = serde_json::from_slice(&motor(self.number(JOBS, "memory"), &["info", &file.to_string_lossy()])?).map_err(|e| e.to_string())?;
             frames = info["frames"].as_u64().unwrap_or(frames);
+        }
+        // FFmpeg repeats or drops frames after the script, and counts the ones that come out.
+        if let (false, Some(t)) = (copy, self.given(FILTER, "changeFps")) {
+            let (n, d) = rate(t)?;
+            let own = [&info["fps"][0], &info["fps"][1]].map(|v| v.as_f64().unwrap_or(0.0));
+            let own = if own[0] > 0.0 { own[0] / own[1] } else { m.video.fps.0 as f64 / m.video.fps.1.max(1) as f64 };
+            frames = (frames as f64 * n as f64 / d as f64 / own).round() as u64;
         }
         let name = output.file_name().unwrap_or_default().to_string_lossy();
         let part = output.with_file_name(format!(".parcial-{}-{name}", dir.file_name().unwrap_or_default().to_string_lossy()));
@@ -1692,10 +1731,31 @@ mod tests {
         for (frame, crop) in [(57, "0"), (58, "0"), (59, "0"), (3, "0"), (3, "8")] {
             n.set(FILTER, "cropTop", crop).unwrap();
             n.preview(frame).unwrap();
-            let (before, after) = rx.try_iter().find_map(|m| if let Msg::Preview { before, after } = m { Some((before, after)) } else { None }).unwrap();
+            let (before, after) = rx.try_iter().find_map(|m| if let Msg::Preview { before, after, .. } = m { Some((before, after)) } else { None }).unwrap();
             assert_eq!((before.resolution(), after.resolution()), ([720, 480], [720, 480 - crop.parse::<usize>().unwrap()]));
         }
         n.set(FILTER, "cropTop", "0").unwrap();
+        // The preview shows the new shape of the result, and the file's own for the original.
+        n.set(FILTER, "outputPar", "2:1").unwrap();
+        n.preview(3).unwrap();
+        assert!(rx.try_iter().any(|m| matches!(m, Msg::Preview { pars, .. } if pars == [213.0 / 250.0, 2.0])));
+        n.set(FILTER, "outputPar", "").unwrap();
+        // The frame rate foretold is the one that comes out.
+        let fps = |n: &Native| n.result_fps().map(|(fps, sure)| ((fps * 100.0).round(), sure)).unwrap();
+        assert_eq!(fps(&n), (2997.0, true));
+        n.set(FILTER, "vsQTGMC:fps", "double").unwrap();
+        assert_eq!(fps(&n), (5994.0, true));
+        n.set(FILTER, "vsUsestd.SelectEvery", "true").unwrap();
+        n.set(FILTER, "vsstd.SelectEvery:cycle", "4").unwrap();
+        n.set(FILTER, "vsstd.SelectEvery:offsets", "0").unwrap();
+        assert_eq!(fps(&n), (5994.0, false));
+        n.preview(3).unwrap();
+        assert_eq!(fps(&n), (1499.0, true));
+        n.set(FILTER, "vsUsestd.SelectEvery", "false").unwrap();
+        n.set(FILTER, "changeFps", "25").unwrap();
+        assert_eq!(fps(&n), (2500.0, true));
+        n.set(FILTER, "changeFps", "").unwrap();
+        n.set(FILTER, "vsQTGMC:fps", "normal").unwrap();
         n.set(FILTER, "vsUsestd.BoxBlur", "true").unwrap();
         n.set(FILTER, "vsstd.BoxBlur:hradius", "-5").unwrap();
         let report = n.preview(3).unwrap_err();
@@ -1714,6 +1774,11 @@ mod tests {
             let run = queue::runs().into_iter().find(|r| r.id == id).unwrap();
             let log = fs::read_to_string(data_dir().join("fila").join(&id).join("log")).unwrap_or_default();
             assert_eq!(run.state, "FINISHED", "{name}: {log}\n{}", run.jobs[0].command);
+            // The remaining time is worked out from the frames foretold.
+            let file = |n: &str| fs::read_to_string(data_dir().join("fila").join(&id).join(n)).unwrap();
+            let foretold = serde_json::from_str::<Value>(&file("job.json")).unwrap()["frames"].as_i64().unwrap();
+            let made: i64 = file("progresso").lines().rev().find_map(|l| l.strip_prefix("frame=")).unwrap().trim().parse().unwrap();
+            assert!((made - foretold).abs() <= 2, "{name}: {made} frames, not {foretold}");
             queue::act("remove", &id).unwrap();
             let m = read_media(Path::new(&run.output), 0).unwrap();
             let s = probe(&["-show_streams", "-show_chapters"], Path::new(&run.output)).unwrap();
@@ -1723,11 +1788,11 @@ mod tests {
         assert_eq!((m.video.par, m.video.scan, s["streams"][0]["pix_fmt"].as_str()), ((213, 250), "progressive", Some("yuv422p10le")));
         assert_eq!((m.audio.len(), m.subs.len(), m.attachments, m.audio[1].lang.as_str(), m.audio[0].codec.as_str()), (2, 1, 1, "por", "flac"));
         assert!(m.chapters.contains("Two") && (m.duration - 2.0).abs() < 0.1);
-        let sound = [(MAIN, "videoHandling", "x265"), (MAIN, "audioHandling", "convert all"), (AUDIO, "a1.use", "false"), (AUDIO, "a0.delay", "250"), (FILTER, "squarePixels", "true"), (FILTER, "cropTop", "8")];
+        let sound = [(MAIN, "videoHandling", "x265"), (MAIN, "audioHandling", "convert all"), (AUDIO, "a1.use", "false"), (AUDIO, "a0.delay", "250"), (FILTER, "squarePixels", "true"), (FILTER, "cropTop", "8"), (FILTER, "changeFps", "25")];
         let (m, _) = convert(&mut n, "b.mp4", &sound);
         assert_eq!((m.video.par, m.audio.len(), m.audio[0].codec.as_str(), m.subs[0].codec.as_str()), ((1, 1), 1, "aac", "mov_text"));
         assert_eq!((m.video.width, m.video.height), (614, 472));
-        let cut = [(MAIN, "videoHandling", "x264"), (FILTER, "cuts", "0-9; 30-39"), (SUBS, "s0.burn", "true"), ("x264Model", "b:v", "1M"), ("x264Model", "twoPass", "true"), (FILTER, "vsUsestd.BoxBlur", "true"), (FILTER, "vsstd.BoxBlur:hradius", "2")];
+        let cut = [(MAIN, "videoHandling", "x264"), (FILTER, "changeFps", ""), (FILTER, "cuts", "0-9; 30-39"), (SUBS, "s0.burn", "true"), ("x264Model", "b:v", "1M"), ("x264Model", "twoPass", "true"), (FILTER, "vsUsestd.BoxBlur", "true"), (FILTER, "vsstd.BoxBlur:hradius", "2")];
         let (m, _) = convert(&mut n, "c.mkv", &cut);
         assert!((m.duration - 20.0 * 1001.0 / 30000.0).abs() < 0.1, "{}", m.duration);
         assert_eq!(m.subs.len(), 0);

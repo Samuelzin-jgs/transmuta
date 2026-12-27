@@ -235,10 +235,14 @@ pub fn watch(out: Out) {
                 let report = read(&dir, "progresso");
                 let job: Value = serde_json::from_str(&read(&dir, "job.json")).unwrap_or_default();
                 let (frames, frame, fps) = (job["frames"].as_f64().unwrap_or(0.0) as f32, last(&report, "frame="), last(&report, "fps="));
-                let left = if fps > 0.0 { ((frames - frame) / fps).max(0.0) as u32 } else { 0 };
+                // Two passes count as one long conversion.
+                let passes = || r.jobs.iter().filter(|j| j.kind != "rename");
+                let done = passes().filter(|j| j.state == "FINISHED").count() as f32 * frames + frame;
+                let total = passes().count() as f32 * frames;
+                let left = if fps > 0.0 { ((total - done) / fps).max(0.0) as u32 } else { 0 };
                 let app = r.jobs.iter().find(|j| j.state == "STARTED").map(|j| j.kind.clone()).unwrap_or_default();
                 let rest = if fps > 0.0 { format!("{}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60) } else { String::new() };
-                out.send(Msg::Progress { percent: (frame / frames.max(1.0) * 100.0).min(100.0), fps, rest, app });
+                out.send(Msg::Progress { percent: (done / total.max(1.0) * 100.0).min(100.0), fps, rest, app });
             }
             if r.state == "CRASHED" && before.iter().any(|o| o.id == r.id && o.state != r.state) {
                 let log = read(&dir, "log");

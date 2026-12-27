@@ -86,6 +86,8 @@ struct App {
     all_model: String,
     runs: Vec<Run>,
     progress: Option<(f32, f32, String, String)>,
+    /// Frames per second of the result, and whether that is certain.
+    rate: Option<(f64, bool)>,
     preview: Preview,
     script: String,
     save_on_quit: bool,
@@ -137,6 +139,7 @@ impl App {
             all_model: "MainTabModel".into(),
             runs: vec![],
             progress: None,
+            rate: None,
             preview: Preview::new(),
             script: String::new(),
             save_on_quit: false,
@@ -238,7 +241,8 @@ impl App {
                     self.runs = r;
                 }
                 Msg::Progress { percent, fps, rest, app } => self.progress = Some((percent, fps, rest, app)),
-                Msg::Preview { before, after } => self.preview.received(ctx, before, after),
+                Msg::Preview { before, after, pars } => self.preview.received(ctx, before, after, pars),
+                Msg::Rate { fps, sure } => self.rate = Some((fps, sure)),
                 Msg::Script(s) => self.script = s,
                 Msg::Dialog(d) => self.dialog = d,
                 Msg::Picked { output: false, path } => self.send(Cmd::Load(path)),
@@ -263,6 +267,9 @@ impl App {
             f.value = value.clone();
         }
         self.send(Cmd::Set { model: model.into(), field: field.into(), value });
+        if matches!(field, "inputParW" | "inputParH" | "outputPar" | "squarePixels") {
+            self.preview.refresh();
+        }
     }
 
     fn need(&mut self, model: &str) {
@@ -660,6 +667,13 @@ impl App {
                 }
                 if ui.add_enabled(self.version.is_some(), egui::Button::new("Browse…")).clicked() {
                     self.pick(true);
+                }
+                if let (Some(s), Some((fps, sure))) = (&self.source, self.rate) {
+                    let changed = (fps / s.fps - 1.0).abs() > 0.0005;
+                    let text = if changed { format!("{:.3} to {fps:.3} fps", s.fps) } else { format!("{fps:.3} fps") };
+                    let text = RichText::new(if sure { text } else { format!("{text} ?") });
+                    let tip = if sure { "Frame rate of the converted video." } else { "A filter that is on may change the frame rate. Press Update in the preview to know it for certain." };
+                    ui.label(if changed { text.color(ACCENT) } else { text }).on_hover_text(tip);
                 }
                 if let Some(f) = self.field("MainTabModel", "output").cloned()
                     && let Some(v) = text_edit(ui, "MainTabModel", &f, &mut self.edits, ui.available_width())
