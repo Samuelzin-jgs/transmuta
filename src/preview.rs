@@ -13,9 +13,11 @@ enum Mode {
 
 pub struct Preview {
     pub detached: bool,
+    /// All three count the frames of the result: `times` as many as the source has.
     frames: u32,
     fps: f64,
     frame: u32,
+    pub times: u32,
     pictures: Option<(TextureHandle, TextureHandle)>,
     /// Pixel aspect ratios of the two.
     pars: [f32; 2],
@@ -65,6 +67,7 @@ impl Preview {
             frames: 0,
             fps: 0.0,
             frame: 0,
+            times: 1,
             pictures: None,
             pars: [1.0; 2],
             wanted: false,
@@ -84,9 +87,16 @@ impl Preview {
         *self = Preview { detached: self.detached, mode: self.mode, split: self.split, frames, fps, frame: frames / 2, ..Self::new() };
     }
 
-    pub fn received(&mut self, ctx: &egui::Context, before: ColorImage, after: ColorImage, pars: [f32; 2]) {
+    pub fn received(&mut self, ctx: &egui::Context, before: ColorImage, after: ColorImage, pars: [f32; 2], times: u32) {
         self.waiting = None;
         self.pars = pars;
+        if times != self.times {
+            self.frames = self.frames / self.times * times;
+            self.frame = self.frame * times / self.times;
+            self.fps *= times as f64 / self.times as f64;
+            self.times = times;
+            self.shown.clear();
+        }
         let now = Instant::now();
         self.shown.retain(|t| self.playing && now - *t < Duration::from_secs(1));
         self.shown.push(now);
@@ -328,15 +338,20 @@ mod tests {
         p.go(5);
         p.go(10);
         assert_eq!(p.request(&ctx), None);
-        p.received(&ctx, picture(), picture(), [1.0; 2]);
+        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
         assert_eq!(p.request(&ctx), Some((10, false)));
-        p.received(&ctx, picture(), picture(), [1.0; 2]);
+        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
         p.refresh();
         assert_eq!(p.request(&ctx), Some((10, false)));
-        p.received(&ctx, picture(), picture(), [1.0; 2]);
+        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
         p.playing = true;
         assert_eq!(p.request(&ctx), Some((11, true)));
-        p.received(&ctx, picture(), picture(), [1.0; 2]);
+        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
+        // Twice the frame rate: the same place in the video, with twice the number.
+        p.received(&ctx, picture(), picture(), [1.0; 2], 2);
+        assert_eq!((p.frame, p.frames, p.fps), (22, 24, 50.0));
+        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
+        assert_eq!((p.frame, p.frames, p.fps), (11, 12, 25.0));
         let now = Instant::now();
         p.shown = (0..=20).map(|i| now + Duration::from_millis(i * 40)).collect();
         assert!((p.speed().unwrap() - 25.0).abs() < 0.01);

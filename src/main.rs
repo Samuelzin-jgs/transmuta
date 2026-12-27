@@ -241,7 +241,7 @@ impl App {
                     self.runs = r;
                 }
                 Msg::Progress { percent, fps, rest, app } => self.progress = Some((percent, fps, rest, app)),
-                Msg::Preview { before, after, pars } => self.preview.received(ctx, before, after, pars),
+                Msg::Preview { before, after, pars, times } => self.preview.received(ctx, before, after, pars, times),
                 Msg::Rate { fps, sure } => self.rate = Some((fps, sure)),
                 Msg::Script(s) => self.script = s,
                 Msg::Dialog(d) => self.dialog = d,
@@ -267,7 +267,7 @@ impl App {
             f.value = value.clone();
         }
         self.send(Cmd::Set { model: model.into(), field: field.into(), value });
-        if matches!(field, "inputParW" | "inputParH" | "outputPar" | "squarePixels") {
+        if matches!(field, "inputParW" | "inputParH" | "outputPar" | "squarePixels" | "vsUseQTGMC" | "vsQTGMC:fps" | "vsQTGMC:preset") {
             self.preview.refresh();
         }
     }
@@ -1146,8 +1146,8 @@ impl eframe::App for App {
         }
         match self.preview.request(&ctx) {
             // Played frames come all the time and must not send what is still being typed.
-            Some((frame, true)) => self.send(Cmd::Preview { frame }),
-            Some((frame, false)) => self.send_with_edits(Cmd::Preview { frame }),
+            Some((frame, true)) => self.send(Cmd::Preview { frame, times: self.preview.times }),
+            Some((frame, false)) => self.send_with_edits(Cmd::Preview { frame, times: self.preview.times }),
             None => {}
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));

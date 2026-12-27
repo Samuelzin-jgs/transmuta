@@ -666,18 +666,21 @@ def main():
 
 
 def serve(clips):
-    """Answers each frame number on stdin with the original and the result: "width height width height fps" (the rate of the result, as two numbers), then the RGB bytes of both."""
+    """Answers each "frame times" on stdin (that part of the source's frames, each divided into `times`) with the original and the result: "width height width height fps" (the rate of the result, as two numbers), then the RGB bytes of both."""
     import numpy
 
     # Plugins may print; that must not end up among the pictures.
     answer = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
-    total = clips[0].num_frames
     rate = (clips[1].fps.numerator, clips[1].fps.denominator)
     clips = [convert(c, vs.RGB24) for c in clips]
-    ahead, last = {}, None
+    ahead, last, times = {}, None, 0
     for line in sys.stdin:
-        n = min(int(line), total - 1)
+        n, new = map(int, line.split())
+        if new != times:
+            ahead, last, times = {}, None, new
+        total = clips[0].num_frames * times
+        n = min(n, total - 1)
         # Played in order: the next ones are made meanwhile.
         wanted = range(n, min(n + (8 if last == n - 1 else 1), total))
         ahead = {i: ahead.get(i) or [c.get_frame_async(min(i * c.num_frames // total, c.num_frames - 1)) for c in clips] for i in wanted}

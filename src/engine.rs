@@ -21,7 +21,8 @@ pub enum Cmd {
     Add { start: bool },
     /// `/jobs/<action>` for one run.
     Job { action: &'static str, id: String },
-    Preview { frame: u32 },
+    /// `times`: into how many parts each frame of the source is divided; `frame` counts those.
+    Preview { frame: u32, times: u32 },
     Script,
     /// Presses one of Hybrid's own buttons: it must be on the open tab.
     Click { tab: String, sub: Option<String>, widget: &'static str, model: String },
@@ -40,8 +41,8 @@ pub enum Msg {
     Model(String, Vec<Field>),
     Jobs(Vec<Run>),
     Progress { percent: f32, fps: f32, rest: String, app: String },
-    /// `pars`: the pixel aspect ratio of each picture.
-    Preview { before: ColorImage, after: ColorImage, pars: [f32; 2] },
+    /// `pars`: the pixel aspect ratio of each picture. `times`: how many frames the result has for one of the source.
+    Preview { before: ColorImage, after: ColorImage, pars: [f32; 2], times: u32 },
     /// Frames per second of the result, and whether that is certain.
     Rate { fps: f64, sure: bool },
     Script(String),
@@ -296,7 +297,7 @@ impl Worker {
                 self.c.post(&format!("/jobs/{action}"), json!({"parentID": id}))?;
                 self.jobs()
             }
-            Cmd::Preview { frame } => self.preview(frame),
+            Cmd::Preview { frame, .. } => self.preview(frame),
             Cmd::Script => {
                 let v = self.c.get("/script", &[("type", "vs"), ("jobScript", "")])?;
                 self.out.send(Msg::Script(text(&v["script"])));
@@ -484,7 +485,7 @@ impl Worker {
             let img = image::open(png).map_err(|e| e.to_string())?.to_rgba8();
             Ok(ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img))
         };
-        self.out.send(Msg::Preview { before: load("original")?, after: load("filtered")?, pars: [1.0; 2] });
+        self.out.send(Msg::Preview { before: load("original")?, after: load("filtered")?, pars: [1.0; 2], times: 1 });
         Ok(())
     }
 }
