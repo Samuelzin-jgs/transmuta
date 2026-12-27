@@ -16,11 +16,11 @@ SETS = {
     "vsaa": "Aliasing", "vsrgtools": "Sharpening and blur", "vsscale": "Scaling", "vsmasktools": "Masks",
 }
 SPACES = {
-    "Deinterlacing": "bwdif eedi2 eedi3m eedi3vk2 fieldhint nnedi3vk sneedif znedi3 tivtc vivtc vinverse sangnom interlace iscombed bifrost ftf fb",
+    "Deinterlacing": "bwdif eedi2 eedi3m eedi3vk2 fieldhint nnedi3vk sneedif znedi3 tivtc vivtc vinverse sangnom interlace iscombed bifrost ftf",
     "Noise": "bm3d bm3dvk bm3dvk2 knlm knlmvk nlm_ispc neo_fft neo_minideen neo_smo neo_vd dfttest2_cpu dctf deen hqdn3d vsfeel zsmooth frfun7 srmdnv mvu mvgpu mv removedirt focus2 smoothuv cdef oxidctf",
     "Sharpening and blur": "cas awarp awarpsharpmt warp tcanny tcannyx sharp",
     "Banding and grain": "grain noise placebo adg",
-    "Blocks and artefacts": "deblock pp7 dedot decross dotkill descratch despot dust defreq deflicker rdfl edgefixer bore scd scxvid",
+    "Blocks and artefacts": "deblock pp7 dedot decross dotkill descratch despot dust defreq deflicker rdfl edgefixer bore fb scd scxvid",
     "Scaling": "descale fmtc resize resize2 dpid anime4kcpp rcnv rsnv zit",
     "Colour": "autolevels grwrld retinex timecube vcm lghost",
     "Frames and subtitles": "sub assrender text remap vfrtocfr exblend svp1 svp2",
@@ -338,11 +338,16 @@ def describe():
     from vsdeinterlace import QTempGaussMC
     stages = "prefilter analyze denoise basic source_match lossless sharpen back_blend sharpen_limit final motion_blur"
     params = [
+        {"name": "preset", "tip": "The presets of the original QTGMC, from the slowest and best to the fastest. Anything filled in below overrides the preset; empty means the preset decides.", "default": "Slow", "type": "enum", "values": list(PRESETS), "required": False},
         {"name": "fps", "tip": "normal: same frame rate. double: one frame per field (60i becomes 60p).", "default": "normal", "type": "enum", "values": ["normal", "double"], "required": False},
-        {"name": "speed", "tip": "fast: lighter motion search and interpolation. quality: the values of the filter's authors, slower. Anything changed below overrides both.", "default": "fast", "type": "enum", "values": ["fast", "quality"], "required": False},
     ]
     for s in stages.split():
         params += python_params(getattr(QTempGaussMC, s), s + "__")
+    by_preset = {n for p in PRESETS for n in preset_args(p)}
+    for p in params:
+        # A shown default would be taken for the preset's, and typing that same value would not count as a change.
+        if p["name"] in by_preset and p["type"] != "bool":
+            p["default"] = ""
     out.append({"key": "QTGMC", "tab": "Deinterlacing", "tip": inspect.cleandoc(QTempGaussMC.__doc__ or ""), "params": params})
     for module, tab in SETS.items():
         m = __import__(module)
@@ -371,9 +376,12 @@ def describe():
             if any(a[1].rstrip("[]") not in ("int", "float", "data") and "opt" not in a for a in args[1:]):
                 continue
             out.append({"key": f"{plugin.namespace}.{f.name}", "tab": SPACE.get(plugin.namespace, "Others"), "tip": f"{plugin.name}\n{f.signature}", "params": params})
-    for f in out:
-        f["order"] = ORDER.get(f["tab"], 65)
     name_filters(out)
+    for f in out:
+        # Plugins with filters of many kinds have some of these too.
+        if re.search("field interpolation|deinterlacer", f["title"]):
+            f["tab"] = "Deinterlacing"
+        f["order"] = ORDER.get(f["tab"], 65)
     # QTGMC stays first.
     out[1:] = sorted(out[1:], key=lambda f: f["title"].lower())
     return out
@@ -472,7 +480,7 @@ def qtgmc_on_gpu(clip, args, fps):
     from contextlib import ExitStack
     from unittest.mock import patch
     import vsdeinterlace.qtgmc as jet
-    from vsaa import NNEDI3
+    from vsaa import BWDIF, NNEDI3
     from vskernels import Catrom
 
     # Scene cuts come from the fields before they go to the GPU, or the CPU would wait for it at every frame.
@@ -494,8 +502,7 @@ def qtgmc_on_gpu(clip, args, fps):
         # The GPU's NNEDI3 and blur take no less than 16 bits.
         deep = core.query_video_format(before.color_family, vs.INTEGER, 16, before.subsampling_w, before.subsampling_h)
         clip = core.std.Expr(clip, f"x {1 << 16 - before.bits_per_sample} *", deep.id)
-    # The author's own choice needs a Python package that is not in the runtime.
-    args.setdefault("denoise__func", lambda c, tr=1: core.vsfeel.DFTTest(c, sigma=8, tbsize=2 * tr + 1))
+    args.setdefault("denoise__func", lambda c, tr=1: core.vsfeel.DFTTest(c, sigma=8, tbsize=2 * tr + 1, planes=0))
     with ExitStack() as undo:
         for module in ("vsdenoise.mvtools.mvtools", "vsexprtools.funcs", "vsdeband.noise"):
             undo.enter_context(patch.object(sys.modules[module], "core", GpuCore()))
@@ -508,20 +515,70 @@ def qtgmc_on_gpu(clip, args, fps):
         undo.enter_context(patch.object(jet, "gauss_blur", lambda c, sigma: core.vsfeel.GaussBlur(c, sigma)))
         undo.enter_context(patch.object(Catrom, "bob_function", core.resize.Bob))
         undo.enter_context(patch.object(NNEDI3, "_deinterlacer_function", property(lambda self: core.vsfeel.NNEDI3)))
+        undo.enter_context(patch.object(BWDIF, "_deinterlacer_function", property(lambda self: GpuPlugin(core.bwdif).Bwdif)))
         done = run_qtgmc(clip, args, fps)
     return done if done.format.id == before.id else core.resize.Point(done, format=before.id)
 
 
 def run_qtgmc(clip, args, fps):
     from vsdeinterlace import QTempGaussMC
+    # The library's own choice needs a Python package that is not in the runtime. Luma only, as in the original.
+    args.setdefault("denoise__func", lambda c, tr=1: core.neo_fft.FFT3D(c, sigma=2, bt=2 * tr + 1, planes=0))
     return QTempGaussMC(**args).bob(clip) if fps == "double" else QTempGaussMC(**args).deinterlace(clip)[::2]
 
 
-def qtgmc(clip, gpu=False, fps="normal", speed="fast", **args):
-    from vsaa import NNEDI3
-    if speed == "fast":
-        args = {"basic__tr": 1, "analyze__refine": 0, "basic__bobber": NNEDI3(nsize=1, nns=1, qual=1)} | args
-    args.setdefault("basic__bobber", NNEDI3(nsize=1))
+# The presets of the original QTGMC script, with its numbers. Columns after the name: temporal radius of the search clip,
+# of the first and of the last smoothing; shimmer repair of the search clip and of the output; interpolator, with NNEDI3's
+# nsize and nns; sharpness limit radius; back blend; search clip blur; pel; block; overlap; search, its range, its pel range;
+# chroma in the search; precise sharpening.
+PRESETS = {p[0]: p[1:] for p in (
+    ("Placebo",    2, 2, 3, 4, 4, (1, 2),  3, "BOTH",     3, 2, 16, 8,  3, 2, 2, True,  True),
+    ("Very Slow",  2, 2, 2, 4, 4, (1, 2),  1, "PRELIMIT", 3, 2, 16, 8,  2, 2, 2, True,  True),
+    ("Slower",     2, 2, 1, 4, 4, (1, 1),  1, "PRELIMIT", 3, 2, 16, 8,  2, 2, 2, True,  False),
+    ("Slow",       2, 1, 1, 4, 4, (1, 1),  1, "NONE",     3, 2, 16, 8,  2, 2, 2, False, False),
+    ("Medium",     2, 1, 1, 3, 4, (5, 1),  1, "NONE",     3, 1, 16, 8,  2, 2, 1, False, False),
+    ("Fast",       2, 1, 0, 3, 4, (5, 0),  1, "NONE",     2, 1, 16, 8,  2, 2, 1, False, False),
+    ("Faster",     1, 1, 0, 0, 4, (4, 0),  1, "NONE",     2, 1, 32, 16, 2, 2, 1, False, False),
+    ("Very Fast",  1, 1, 0, 0, 4, (4, 0),  1, "NONE",     2, 1, 32, 8,  2, 1, 1, False, False),
+    ("Super Fast", 1, 1, 0, 0, 3, (4, 0),  0, "NONE",     1, 1, 32, 8,  0, 1, 1, False, False),
+    ("Ultra Fast", 1, 1, 0, 0, 3, "bwdif", 0, "NONE",     1, 1, 32, 8,  0, 1, 1, False, False),
+    ("Draft",      0, 1, 0, 0, 0, "bob",   0, "NONE",     0, 1, 32, 8,  0, 1, 1, False, False),
+)}
+
+
+def preset_args(name):
+    from vsaa import BWDIF, NNEDI3
+    from vsdeinterlace import QTempGaussMC as Q
+    from vskernels import Catrom
+    tr0, tr1, tr2, rep0, rep2, edi, limit, blend, blur, pel, block, overlap, search, reach, pelsearch, chroma, precise = PRESETS[name]
+    penalty = {"mvlambda": 100, "lsad": 400, "pnew": 25, "pzero": 25, "plevel": 0, "globalmv": True}
+    args = {
+        "prefilter__tr": tr0, "prefilter__mask_shimmer_args": {"erosion_distance": rep0},
+        "prefilter__strength": ((0, 0), (1.83, 1), (1.96, 0.9), (1.96, 0.9))[blur],
+        "analyze__preset": {
+            "super_args": {"pel": pel, "sharp": 2},
+            "analyze_args": {"search": search, "searchparam": reach, "pelsearch": pelsearch, "chroma": chroma, "satd": False, **penalty},
+        },
+        "analyze__blksize": block, "analyze__overlap": overlap, "analyze__refine": 0,
+        "basic__tr": tr1, "final__tr": tr2, "final__mask_shimmer_args": {"erosion_distance": rep2},
+        "basic__bobber": {"bwdif": BWDIF, "bob": Catrom}[edi]() if isinstance(edi, str) else NNEDI3(nsize=edi[0], nns=edi[1], qual=1),
+        "sharpen__offset": int(precise), "back_blend__mode": Q.BackBlendMode[blend],
+    }
+    if blur < 3:
+        args["prefilter__limit"] = (0, 0, 0)
+    if limit:
+        args["sharpen_limit__radius"] = limit
+    else:
+        # Without the limit the original sharpens half as much, and Draft not at all.
+        args |= {"sharpen_limit__mode": Q.SharpenLimitMode.NONE, "sharpen__strength": 0 if name == "Draft" else 0.5}
+    if name in ("Placebo", "Very Slow"):
+        args |= {"denoise__mc_denoise": False, "denoise__stabilize": False, "denoise__deint": Q.NoiseDeintMode.WEAVE,
+                 "basic__noise_restore": 0.3, "final__noise_restore": 0.1}
+    return args
+
+
+def qtgmc(clip, gpu=False, fps="normal", preset="Slow", **args):
+    args = preset_args(preset) | args
     return qtgmc_on_gpu(clip, args, fps) if gpu else run_qtgmc(clip, args, fps)
 
 

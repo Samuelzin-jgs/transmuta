@@ -35,7 +35,7 @@ fn main() -> eframe::Result {
             .with_title("Transmuta")
             .with_app_id("transmuta")
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/transmuta.png")).expect("embedded icon"))
-            .with_inner_size([1240.0, 780.0])
+            .with_inner_size([1320.0, 780.0])
             .with_min_inner_size([900.0, 560.0]),
         // The window library takes dropped files only through X11, which a Wayland desktop offers too.
         // shortcut: X11 for everybody, back to Wayland when winit 0.31 (it has drag and drop there) is in eframe.
@@ -600,7 +600,7 @@ impl App {
         if !tabs.contains(&self.tab) {
             tabs.push(self.tab.clone());
         }
-        if let Some(t) = tab_bar(ui, &tabs, &self.tab, 15.0) {
+        if let Some(t) = tab_bar(ui, &tabs, &self.tab, 14.0) {
             if t == ERRORS {
                 self.problems = problems::load();
             }
@@ -822,7 +822,7 @@ impl App {
         let f = &self.filters[i];
         let switch = self.models[M][f.switch].clone();
         let names = |list: &[usize]| list.iter().map(|&i| self.models[M][i].name.clone()).collect::<Vec<_>>();
-        let (label, category, basic, advanced) = (f.label.clone(), f.tab.get(2..).unwrap_or_default().join(" › "), names(&f.basic), names(&f.advanced));
+        let (label, category, basic, advanced) = (f.label.clone(), f.tab.get(2..).unwrap_or(&f.tab).join(" › "), names(&f.basic), names(&f.advanced));
         let mut on = switch.value == "true";
         let id = ui.make_persistent_id(&switch.name);
         let mut opened = false;
@@ -1177,7 +1177,7 @@ impl eframe::App for App {
                         ui.add(egui::Label::new(RichText::new(&self.script).monospace()).selectable(true));
                     });
                 }
-                "Crop/Resize" | "Filtering" => "FilteringModel",
+                "Crop/Resize" | "Deinterlacing" | "Filtering" => "FilteringModel",
                 "Audio" => "AudioModel",
                 "Subtitle" => "SubtitleModel",
                 "Tags" => "TagModel",
@@ -1204,6 +1204,7 @@ fn tab_bar(ui: &mut Ui, tabs: &[String], open: &str, size: f32) -> Option<String
     let mut new = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        ui.spacing_mut().button_padding.x = 7.0;
         for t in tabs {
             if ui.add(egui::Button::selectable(t == open, RichText::new(t).size(size))).clicked() {
                 new = Some(t.clone());
@@ -1269,7 +1270,7 @@ fn widget(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, Strin
         Kind::Bool => None, // Drawn with its label by `cell`.
         Kind::List => {
             let mut new = None;
-            egui::ComboBox::from_id_salt((model, &f.name)).width(width).truncate().selected_text(&f.value).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt((model, &f.name)).height(380.0).width(width).truncate().selected_text(&f.value).show_ui(ui, |ui| {
                 for e in &f.elements {
                     if ui.selectable_label(*e == f.value, e).clicked() && *e != f.value {
                         new = Some(e.clone());

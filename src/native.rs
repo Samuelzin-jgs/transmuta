@@ -15,6 +15,15 @@ use std::io::{BufRead, BufReader, Read, Write as _};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
+/// Apple's names, FFmpeg's names and the colour each is made for.
+const PRORES: [(&str, &str, &str); 6] = [
+    ("422 Proxy", "proxy", "yuv422p10le"),
+    ("422 LT", "lt", "yuv422p10le"),
+    ("422", "standard", "yuv422p10le"),
+    ("422 HQ", "hq", "yuv422p10le"),
+    ("4444", "4444", "yuv444p10le"),
+    ("4444 XQ", "4444xq", "yuv444p10le"),
+];
 const MAIN: &str = "MainTabModel";
 const FILTER: &str = "FilteringModel";
 const AUDIO: &str = "AudioModel";
@@ -649,9 +658,11 @@ impl Native {
         p.number("inputParW", "Source PAR, width", 1, (1, 100_000), "Pixel shape. Correct it here if the file is marked wrong.");
         p.number("inputParH", "Source PAR, height", 1, (1, 100_000), "");
         p.text("outputPar", "Output PAR", "", "Empty: calculated. Or force it, for example 852:1000.");
-        const TIME: [&str; 2] = ["Filtering", "Time and scan"];
-        p.at(&TIME, "");
+        const DEINTERLACE: &str = "Deinterlacing";
+        p.at(&[DEINTERLACE], "");
         p.list("scan", "Scan of the file", &["auto", "progressive", "tff", "bff"], "auto", "tff: top field first. bff: bottom field first.");
+        const TIME: [&str; 2] = ["Filtering", "Time"];
+        p.at(&TIME, "");
         p.text("cuts", "Keep only frames", "", "Ranges of frame numbers, for example 0-999; 5000-7500. Empty: everything.");
         p.text("assumeFps", "Treat as (fps)", "", "Changes only the speed, without adding or dropping frames. The audio does not follow. Example: 25 or 24000/1001");
         p.text("changeFps", "Convert to (fps)", "", "Repeats or drops frames and keeps the duration. Example: 30000/1001");
@@ -659,7 +670,11 @@ impl Native {
         p.text("ffmpegFilter", "Video filters", "", "FFmpeg filter chain, after the Vapoursynth filters. Example: hflip,eq=contrast=1.1\nNot shown in the preview.");
         for f in filters.as_array().into_iter().flatten() {
             let (key, tab) = (text(&f["key"]), text(&f["tab"]));
-            p.at(&["Filtering", "Vapoursynth", &tab], "");
+            if tab == DEINTERLACE {
+                p.at(&[DEINTERLACE], "");
+            } else {
+                p.at(&["Filtering", "Vapoursynth", &tab], "");
+            }
             p.flag(&format!("vsUse{key}"), &text(&f["title"]), false, &text(&f["tip"]));
             for a in f["params"].as_array().into_iter().flatten() {
                 let (param, default) = (text(&a["name"]), text(&a["default"]));
@@ -786,6 +801,10 @@ impl Native {
         let (opts, mut pix) = parse_help(&ffmpeg(&["-h", &format!("encoder={encoder}")])?);
         let mut p = Page::default();
         p.at(&[&tab], "General");
+        if encoder == "prores_ks" {
+            let names: Vec<&str> = ["auto"].into_iter().chain(PRORES.iter().map(|p| p.0)).collect();
+            p.list("profile", "Preset", &names, "auto", "auto: 422 HQ, or 4444 for 4:4:4 video.\n422 Proxy, 422 LT, 422, 422 HQ: from the smallest file to the best quality.\n4444, 4444 XQ: full colour, larger files. To keep transparency, also choose yuva444p10le as pixel format.");
+        }
         pix.insert(0, "auto".into());
         p.list("pix_fmt", "Pixel format", &pix, "auto", "auto: the closest to the video, without losing bits when the codec allows it.");
         p.text("b:v", "Bit rate", "", "Example: 5M. Empty: by quality.");
@@ -798,6 +817,9 @@ impl Native {
         p.text("extra", "Free arguments", "", "Passed to FFmpeg as they are. Example: -x265-params aq-mode=3:zones=0,99,q=20");
         p.at(&[&tab], "Codec options");
         for mut o in opts {
+            if encoder == "prores_ks" && o.name == "profile" {
+                continue;
+            }
             let known: &[&str] = match (encoder, o.name.as_str()) {
                 ("libx264" | "libx265", "preset") => &["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"],
                 ("libx264", "tune") => &["film", "animation", "grain", "stillimage", "psnr", "ssim", "fastdecode", "zerolatency"],
@@ -843,7 +865,7 @@ impl Native {
     fn send_tabs(&self) {
         let mut main = vec!["Base".to_string()];
         main.extend(self.encoder().map(|_| self.get(MAIN, "videoHandling").to_string()));
-        main.extend(["Crop/Resize", "Filtering", "Audio", "Subtitle", "Chapter", "Tags", "Config", "Jobs", "Log"].map(String::from));
+        main.extend(["Crop/Resize", "Deinterlacing", "Filtering", "Audio", "Subtitle", "Chapter", "Tags", "Config", "Jobs", "Log"].map(String::from));
         let mut kinds: Vec<String> = vec![];
         for f in self.models[FILTER].iter().filter(|f| f.tab.len() == 3) {
             if !kinds.contains(&f.tab[2]) {
@@ -851,7 +873,7 @@ impl Native {
             }
         }
         kinds.sort();
-        let more = ["Vapoursynth", "Time and scan", "FFmpeg"].map(String::from).to_vec();
+        let more = ["Vapoursynth", "Time", "FFmpeg"].map(String::from).to_vec();
         self.out.send(Msg::Tabs(vec![main, more, kinds, vec!["Queue".into()]]));
     }
 
@@ -1333,17 +1355,22 @@ impl Native {
             }
             o.push(format!("-c:v:0 {encoder}"));
             let value = |n: &str| self.get(model, n);
+            let prores = PRORES.iter().find(|p| encoder == "prores_ks" && p.0 == value("profile"));
             if value("pix_fmt") != "auto" {
                 o.push(format!("-pix_fmt:v:0 {}", value("pix_fmt")));
             } else if encoder.ends_with("_nvenc") {
                 // FFmpeg would pick 4:2:2, which only the newest cards encode.
                 o.push(format!("-pix_fmt:v:0 {}", if v.deep && encoder != "h264_nvenc" { "p010le" } else { "yuv420p" }));
+            } else if let Some(p) = prores {
+                // FFmpeg would keep the colour of the source, also where the preset is made for another.
+                o.push(format!("-pix_fmt:v:0 {}", p.2));
             }
             for f in &self.models[model] {
                 let own = matches!(f.name.as_str(), "pix_fmt" | "twoPass" | "extra");
                 if !own && !f.value.is_empty() && self.defaults[&format!("{model}/{}", f.name)] != f.value {
                     let name = if f.name == "b:v" { "b" } else { &f.name };
-                    o.push(format!("-{name}:v:0 {}", quote(&f.value)));
+                    let value = prores.filter(|_| name == "profile").map_or(f.value.as_str(), |p| p.1);
+                    o.push(format!("-{name}:v:0 {}", quote(value)));
                 }
             }
             if matches!(encoder, "libvpx-vp9" | "libaom-av1") && value("b:v").is_empty() {
@@ -1710,6 +1737,11 @@ mod tests {
                 let set = [(MAIN, "videoHandling", codec), (FILTER, "resizeWidth", "320"), (FILTER, "resizeHeight", "240"), (FILTER, "vsUseQTGMC", "false")];
                 convert(&mut n, &format!("{codec}.mkv"), &set);
             }
+        }
+        for ((name, _, pix), profile) in PRORES.into_iter().zip(["Proxy", "LT", "Standard", "HQ", "4444", "XQ"]) {
+            let (_, s) = convert(&mut n, &format!("{name}.mov"), &[(MAIN, "videoHandling", "ProRes"), ("ProResModel", "profile", name)]);
+            let (got, colour) = (text(&s["streams"][0]["profile"]), text(&s["streams"][0]["pix_fmt"]));
+            assert!(got.ends_with(profile) && colour[..7] == pix[..7], "{name}: {got} {colour}");
         }
         drop(rx);
         fs::remove_dir_all(&dir).unwrap();

@@ -19,4 +19,11 @@ except KeyError:
     pass
 titles = [f["title"].lower() for f in motor.describe()]
 assert len(titles) > 300 and len(set(titles)) == len(titles)
+fields = core.std.SetFieldBased(core.std.BlankClip(format=vs.YUV420P8, width=128, height=96, length=4, color=(90, 128, 128)), 2)
+for preset in motor.PRESETS:
+    for gpu in (False, True):
+        out = motor.qtgmc(fields, gpu=gpu, preset=preset)
+        out = core.std.GPUDownload(out) if gpu else out
+        assert (len(out), out.format.id) == (4, fields.format.id) and abs(out.get_frame(1)[0][50, 60] - 90) <= 1, (preset, gpu)
+assert next(p for p in motor.describe()[0]["params"] if p["name"] == "analyze__blksize")["default"] == ""
 print("ok")
