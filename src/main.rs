@@ -241,7 +241,8 @@ impl App {
                     self.runs = r;
                 }
                 Msg::Progress { percent, fps, rest, app } => self.progress = Some((percent, fps, rest, app)),
-                Msg::Preview { before, after, pars, times } => self.preview.received(ctx, before, after, pars, times),
+                Msg::Preview { frame, before, after, pars, times } => self.preview.received(ctx, frame, [before, after], pars, times),
+                Msg::Buffer { ready, goal } => self.preview.buffer = (ready, goal),
                 Msg::Rate { fps, sure } => self.rate = Some((fps, sure)),
                 Msg::Script(s) => self.script = s,
                 Msg::Dialog(d) => self.dialog = d,
@@ -1144,11 +1145,13 @@ impl eframe::App for App {
         if self.preview.detached {
             self.detached(&ctx);
         }
-        match self.preview.request(&ctx) {
+        while let Some((frame, playing)) = self.preview.request(&ctx, std::time::Instant::now()) {
+            let c = Cmd::Preview { frame, times: self.preview.times, ahead: self.preview.ahead() };
             // Played frames come all the time and must not send what is still being typed.
-            Some((frame, true)) => self.send(Cmd::Preview { frame, times: self.preview.times }),
-            Some((frame, false)) => self.send_with_edits(Cmd::Preview { frame, times: self.preview.times }),
-            None => {}
+            if playing { self.send(c) } else { self.send_with_edits(c) }
+        }
+        if self.preview.filling(&ctx) {
+            self.send(Cmd::Buffer);
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui));

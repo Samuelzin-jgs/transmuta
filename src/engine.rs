@@ -22,7 +22,10 @@ pub enum Cmd {
     /// `/jobs/<action>` for one run.
     Job { action: &'static str, id: String },
     /// `times`: into how many parts each frame of the source is divided; `frame` counts those.
-    Preview { frame: u32, times: u32 },
+    /// `ahead`: how many seconds from there on to make already.
+    Preview { frame: u32, times: u32, ahead: u32 },
+    /// Asks how full the preview's buffer is.
+    Buffer,
     Script,
     /// Presses one of Hybrid's own buttons: it must be on the open tab.
     Click { tab: String, sub: Option<String>, widget: &'static str, model: String },
@@ -42,7 +45,9 @@ pub enum Msg {
     Jobs(Vec<Run>),
     Progress { percent: f32, fps: f32, rest: String, app: String },
     /// `pars`: the pixel aspect ratio of each picture. `times`: how many frames the result has for one of the source.
-    Preview { before: ColorImage, after: ColorImage, pars: [f32; 2], times: u32 },
+    Preview { frame: u32, before: ColorImage, after: ColorImage, pars: [f32; 2], times: u32 },
+    /// Frames of the preview that are made from the one on screen on, and how many will be.
+    Buffer { ready: u32, goal: u32 },
     /// Frames per second of the result, and whether that is certain.
     Rate { fps: f64, sure: bool },
     Script(String),
@@ -298,6 +303,8 @@ impl Worker {
                 self.jobs()
             }
             Cmd::Preview { frame, .. } => self.preview(frame),
+            // Hybrid has none.
+            Cmd::Buffer => Ok(()),
             Cmd::Script => {
                 let v = self.c.get("/script", &[("type", "vs"), ("jobScript", "")])?;
                 self.out.send(Msg::Script(text(&v["script"])));
@@ -485,7 +492,7 @@ impl Worker {
             let img = image::open(png).map_err(|e| e.to_string())?.to_rgba8();
             Ok(ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img))
         };
-        self.out.send(Msg::Preview { before: load("original")?, after: load("filtered")?, pars: [1.0; 2], times: 1 });
+        self.out.send(Msg::Preview { frame, before: load("original")?, after: load("filtered")?, pars: [1.0; 2], times: 1 });
         Ok(())
     }
 }

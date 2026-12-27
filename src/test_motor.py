@@ -25,5 +25,7 @@ for preset in motor.PRESETS:
         out = motor.qtgmc(fields, gpu=gpu, preset=preset)
         out = core.std.GPUDownload(out) if gpu else out
         assert (len(out), out.format.id) == (4, fields.format.id) and abs(out.get_frame(1)[0][50, 60] - 90) <= 1, (preset, gpu)
+for key in ("bwdif.Bwdif", "znedi3.nnedi3", "eedi3m.EEDI3"):
+    assert len(motor.apply(fields, key, {})) == 8 and len(motor.apply(fields, key, {"field": "1"})) == 4, key
 assert next(p for p in motor.describe()[0]["params"] if p["name"] == "analyze__blksize")["default"] == ""
 print("ok")

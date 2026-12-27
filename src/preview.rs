@@ -1,6 +1,7 @@
 //! The preview: original against result, played or searched frame by frame, in the side panel or a window of its own.
 use crate::ACCENT;
 use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Pos2, Rect, RichText, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,18 +19,30 @@ pub struct Preview {
     fps: f64,
     frame: u32,
     pub times: u32,
+    /// Frames made from this one on, and how many will be.
+    pub buffer: (u32, u32),
+    /// How many seconds to make ahead.
+    seconds: u32,
+    /// That was asked for without playing.
+    process: bool,
+    /// When the state of the buffer was last asked for.
+    polled: Instant,
     pictures: Option<(TextureHandle, TextureHandle)>,
     /// Pixel aspect ratios of the two.
     pars: [f32; 2],
     /// The frame is wanted but was not asked for yet.
     wanted: bool,
-    /// Asked for and not here yet. Never two at once: while dragging, only the newest place counts.
-    waiting: Option<Instant>,
+    /// Asked for and not here yet, and since when.
+    asked: VecDeque<(u32, Instant)>,
+    /// Here, to be shown when their time comes.
+    ready: VecDeque<(u32, (TextureHandle, TextureHandle))>,
     pub playing: bool,
     /// When the frames of the last second of playing came.
     shown: Vec<Instant>,
     /// When the next frame is to be shown.
     due: Instant,
+    /// None was there when it was due.
+    starved: bool,
     mode: Mode,
     /// The split line, as a part of the width.
     split: f32,
@@ -68,13 +81,19 @@ impl Preview {
             fps: 0.0,
             frame: 0,
             times: 1,
+            buffer: (0, 0),
+            seconds: 5,
+            process: false,
+            polled: Instant::now(),
             pictures: None,
             pars: [1.0; 2],
             wanted: false,
-            waiting: None,
+            asked: VecDeque::new(),
+            ready: VecDeque::new(),
             playing: false,
             shown: vec![],
             due: Instant::now(),
+            starved: false,
             mode: Mode::Split,
             split: 0.5,
             moving_split: false,
@@ -84,24 +103,52 @@ impl Preview {
 
     /// Another file.
     pub fn open(&mut self, frames: u32, fps: f64) {
-        *self = Preview { detached: self.detached, mode: self.mode, split: self.split, frames, fps, frame: frames / 2, ..Self::new() };
+        *self = Preview { detached: self.detached, mode: self.mode, split: self.split, seconds: self.seconds, frames, fps, frame: frames / 2, ..Self::new() };
     }
 
-    pub fn received(&mut self, ctx: &egui::Context, before: ColorImage, after: ColorImage, pars: [f32; 2], times: u32) {
-        self.waiting = None;
+    pub fn received(&mut self, ctx: &egui::Context, frame: u32, pictures: [ColorImage; 2], pars: [f32; 2], times: u32) {
+        // Answers come in order. One that is no longer expected was asked for before an error or a new frame rate.
+        let Some(i) = self.asked.iter().position(|a| a.0 == frame) else { return };
+        self.asked.drain(..=i);
         self.pars = pars;
-        if times != self.times {
+        let [before, after] = pictures.map(|p| ctx.load_texture("preview", p, egui::TextureOptions::NEAREST));
+        let same = times == self.times;
+        if !same {
             self.frames = self.frames / self.times * times;
             self.frame = self.frame * times / self.times;
             self.fps *= times as f64 / self.times as f64;
             self.times = times;
             self.shown.clear();
+            self.ready.clear();
+            self.asked.clear();
         }
-        let now = Instant::now();
-        self.shown.retain(|t| self.playing && now - *t < Duration::from_secs(1));
-        self.shown.push(now);
-        let load = |n: &str, i| ctx.load_texture(n, i, egui::TextureOptions::NEAREST);
-        self.pictures = Some((load("before", before), load("after", after)));
+        if same && self.playing && frame != self.frame {
+            // Those from before a jump are of no use.
+            if !self.wanted && frame > self.frame {
+                self.ready.push_back((frame, (before, after)));
+            }
+        } else {
+            self.pictures = Some((before, after));
+        }
+    }
+
+    /// How many seconds to make from the frame asked for on.
+    pub fn ahead(&mut self) -> u32 {
+        if std::mem::take(&mut self.process) || self.playing { self.seconds } else { 0 }
+    }
+
+    /// Whether it is time to ask how far the buffer is. While playing, every picture brings that along.
+    pub fn filling(&mut self, ctx: &egui::Context) -> bool {
+        let pause = Duration::from_millis(200);
+        if self.playing || !self.asked.is_empty() || self.buffer.0 >= self.buffer.1 {
+            return false;
+        }
+        ctx.request_repaint_after(pause);
+        let now = self.polled.elapsed() >= pause;
+        if now {
+            self.polled = Instant::now();
+        }
+        now
     }
 
     /// Renders the frame on screen again.
@@ -110,31 +157,59 @@ impl Preview {
     }
 
     pub fn failed(&mut self) {
-        (self.waiting, self.playing, self.wanted) = (None, false, false);
+        (self.playing, self.wanted) = (false, false);
+        self.asked.clear();
+        self.ready.clear();
     }
 
-    /// The frame to ask the engine for now, and whether it is one of many.
-    pub fn request(&mut self, ctx: &egui::Context) -> Option<(u32, bool)> {
-        if self.playing && self.waiting.is_none() && !self.wanted {
-            let now = Instant::now();
-            if now < self.due {
-                ctx.request_repaint_after(self.due - now);
-            } else if self.frame + 1 >= self.frames {
-                self.playing = false;
-            } else {
-                let step = Duration::from_secs_f64(1.0 / if self.fps > 0.0 { self.fps } else { 25.0 });
+    /// Shows the frames whose time has come. The clock is not that of the engine: a picture that comes
+    /// a moment after the screen was drawn would cost every second one.
+    fn play(&mut self, now: Instant) {
+        let step = Duration::from_secs_f64(1.0 / if self.fps > 0.0 { self.fps } else { 25.0 });
+        // The screen is drawn at its own times: what is due before the middle of the next one belongs to this one.
+        let early = (step / 2).min(Duration::from_millis(8));
+        while self.due <= now + early {
+            let Some((frame, pictures)) = self.ready.pop_front() else {
                 // Too slow for real time: every frame is shown, and the lost time is not made up for.
-                self.due = (self.due + step).max(now);
-                self.frame += 1;
-                self.wanted = true;
+                self.starved = true;
+                self.playing &= self.frame + 1 < self.frames;
+                return;
+            };
+            (self.frame, self.pictures) = (frame, Some(pictures));
+            if std::mem::take(&mut self.starved) {
+                self.due = now;
             }
+            self.due += step;
+            self.shown.retain(|t| now - *t < Duration::from_secs(1));
+            self.shown.push(now);
         }
-        if !self.wanted || self.waiting.is_some() {
-            return None;
+    }
+
+    /// The next frame to ask the engine for, and whether it is one of many.
+    pub fn request(&mut self, ctx: &egui::Context, now: Instant) -> Option<(u32, bool)> {
+        if self.playing && !self.wanted {
+            self.play(now);
+            ctx.request_repaint();
         }
-        self.wanted = false;
-        self.waiting = Some(Instant::now());
-        Some((self.frame, self.playing))
+        let frame = if self.wanted {
+            // Never two at once: while dragging, only the newest place counts.
+            if !self.asked.is_empty() {
+                return None;
+            }
+            self.wanted = false;
+            self.ready.clear();
+            self.due = now;
+            self.frame
+        } else {
+            // A few are on their way or waiting for their time, so that none is late.
+            let next = self.asked.back().map(|a| a.0).or(self.ready.back().map(|r| r.0)).unwrap_or(self.frame) + 1;
+            if !self.playing || next >= self.frames || self.asked.len() >= 4 || self.asked.len() + self.ready.len() >= 8 {
+                return None;
+            }
+            next
+        };
+        self.asked.push_back((frame, now));
+        Some((frame, self.playing))
     }
 
     /// Frames per second of the last second of playing.
@@ -186,6 +261,8 @@ impl Preview {
                     } else {
                         self.playing = !self.playing;
                         self.due = Instant::now();
+                        self.shown.clear();
+                        self.ready.clear();
                     }
                 }
             }
@@ -208,6 +285,18 @@ impl Preview {
                 let text = RichText::new(format!("{fps:.1} fps"));
                 ui.label(if fps < self.fps * 0.95 { text.color(ACCENT) } else { text }).on_hover_text("Speed of the preview now. Orange: slower than the video's own frame rate.");
             }
+        });
+        ui.horizontal(|ui| {
+            let tip = "Processes this many seconds from here on, so that they play without stops. While playing, as many are kept ready.\nMemory limits how much fits; the bar shows it. Changing a filter empties the buffer.";
+            if ui.button("Process").on_hover_text(tip).clicked() {
+                (self.process, self.wanted) = (true, true);
+            }
+            ui.add(egui::DragValue::new(&mut self.seconds).range(1..=60).suffix(" s")).on_hover_text(tip);
+            let (ready, goal) = self.buffer;
+            let seconds = |n: u32| n as f64 / if self.fps > 0.0 { self.fps } else { 25.0 };
+            // One frame is the one on screen.
+            let (part, text) = if goal > 1 { (ready as f32 / goal as f32, format!("buffer {:.1} of {:.1} s", seconds(ready), seconds(goal))) } else { (0.0, "buffer empty".into()) };
+            ui.add(egui::ProgressBar::new(part).text(text).corner_radius(4.0).fill(if part > 0.0 { ACCENT.gamma_multiply(0.55) } else { Color32::TRANSPARENT }));
         });
     }
 
@@ -293,7 +382,7 @@ impl Preview {
                 ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
         }
-        if let Some(since) = self.waiting {
+        if let Some(&(_, since)) = self.asked.front() {
             // Not for every frame that is played.
             let shown = Duration::from_millis(400);
             if since.elapsed() < shown {
@@ -324,38 +413,72 @@ mod tests {
         assert!((part(&v) - before).length() < 1e-4 && v.zoom == 4.5);
     }
 
-    #[test]
-    fn asks_for_one_frame_at_a_time() {
-        let ctx = egui::Context::default();
+    fn answer(p: &mut Preview, frame: u32, times: u32) {
         let picture = || ColorImage::filled([2, 2], Color32::RED);
+        p.received(&egui::Context::default(), frame, [picture(), picture()], [1.0; 2], times);
+    }
+
+    #[test]
+    fn dragging_asks_for_one_frame_at_a_time() {
+        let (ctx, now) = (egui::Context::default(), Instant::now());
         let mut p = Preview::new();
         p.open(12, 25.0);
         p.refresh();
-        assert_eq!(p.request(&ctx), None);
+        assert_eq!(p.request(&ctx, now), None);
         p.go(3);
-        assert_eq!(p.request(&ctx), Some((3, false)));
+        assert_eq!(p.request(&ctx, now), Some((3, false)));
         // Dragged on while the engine works: only the last place is asked for.
         p.go(5);
         p.go(10);
-        assert_eq!(p.request(&ctx), None);
-        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
-        assert_eq!(p.request(&ctx), Some((10, false)));
-        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
+        assert_eq!(p.request(&ctx, now), None);
+        answer(&mut p, 3, 1);
+        assert_eq!(p.request(&ctx, now), Some((10, false)));
+        // The last one asked for has twice the frame rate: the same place in the video, with twice the number.
+        answer(&mut p, 10, 2);
+        assert_eq!((p.frame, p.frames, p.fps), (20, 24, 50.0));
         p.refresh();
-        assert_eq!(p.request(&ctx), Some((10, false)));
-        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
+        assert_eq!(p.request(&ctx, now), Some((20, false)));
+        answer(&mut p, 20, 1);
+        assert_eq!((p.frame, p.frames, p.fps), (10, 12, 25.0));
+        // Playing always makes ahead; standing still only when told to, once.
+        (p.process, p.seconds) = (true, 2);
+        assert_eq!((p.ahead(), p.ahead()), (2, 0));
         p.playing = true;
-        assert_eq!(p.request(&ctx), Some((11, true)));
-        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
-        // Twice the frame rate: the same place in the video, with twice the number.
-        p.received(&ctx, picture(), picture(), [1.0; 2], 2);
-        assert_eq!((p.frame, p.frames, p.fps), (22, 24, 50.0));
-        p.received(&ctx, picture(), picture(), [1.0; 2], 1);
-        assert_eq!((p.frame, p.frames, p.fps), (11, 12, 25.0));
-        let now = Instant::now();
-        p.shown = (0..=20).map(|i| now + Duration::from_millis(i * 40)).collect();
-        assert!((p.speed().unwrap() - 25.0).abs() < 0.01);
-        p.due = Instant::now();
-        assert_eq!((p.request(&ctx), p.playing), (None, false));
+        assert_eq!(p.ahead(), 2);
+    }
+
+    #[test]
+    fn plays_every_frame_on_a_screen_of_nearly_the_same_rate() {
+        let ctx = egui::Context::default();
+        let start = Instant::now();
+        // The engine answers in time, or needs longer than a frame lasts.
+        for (delay, least) in [(1, 590), (2, 590), (3, 590), (9, 180)] {
+            let mut p = Preview::new();
+            p.open(4000, 60000.0 / 1001.0);
+            (p.frame, p.playing, p.due) = (100, true, start);
+            let mut coming: VecDeque<(u32, u32)> = VecDeque::new();
+            let mut seen = vec![];
+            // Ten seconds at 59.96 Hz, with a wobble of 2 ms.
+            for i in 0..600u32 {
+                while coming.front().is_some_and(|c| c.1 <= i) {
+                    let (frame, _) = coming.pop_front().unwrap();
+                    answer(&mut p, frame, 1);
+                }
+                let now = start + Duration::from_secs_f64(i as f64 / 59.96 + [0.0, 0.002, 0.001][i as usize % 3]);
+                while let Some((frame, _)) = p.request(&ctx, now) {
+                    coming.push_back((frame, i + delay));
+                }
+                if seen.last() != Some(&p.frame) {
+                    seen.push(p.frame);
+                }
+            }
+            let skipped = seen.windows(2).filter(|w| w[1] != w[0] + 1).count();
+            assert!(seen.len() >= least && skipped <= 3, "{delay}: {} shown, {skipped} skipped", seen.len());
+        }
+        // It stops at the end.
+        let mut p = Preview::new();
+        p.open(2, 25.0);
+        (p.frame, p.playing) = (1, true);
+        assert_eq!((p.request(&ctx, Instant::now()), p.playing), (None, false));
     }
 }

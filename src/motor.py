@@ -5,6 +5,7 @@ import json
 import re
 import os
 import sys
+import threading
 from collections import Counter
 
 import vapoursynth as vs
@@ -333,6 +334,12 @@ def python_params(func, prefix=""):
     return out
 
 
+FIELD_TIP = {
+    "field": "\nEmpty: taken from the file, with one frame per field (60i becomes 60p). 0 or 1: same frame rate, bottom or top field first. 2 or 3: double rate.",
+    "order": "\nEmpty: taken from the file. 0: bottom field first. 1: top field first.",
+}
+
+
 def describe():
     out = []
     from vsdeinterlace import QTempGaussMC
@@ -371,7 +378,7 @@ def describe():
             nodes = [a for a in args if a[1].startswith("vnode") and "opt" not in a]
             if SKIP_NAME.search(f.name) or len(nodes) != 1 or args[0] is not nodes[0] or not f.return_signature.startswith("clip:vnode"):
                 continue
-            params = [{"name": a[0], "tip": f"Type: {a[1]}" + ("" if "opt" in a else " (required)"), "default": "", "type": "text", "values": [], "required": "opt" not in a}
+            params = [{"name": a[0], "tip": f"Type: {a[1]}" + ("" if "opt" in a else FIELD_TIP[a[0]] if a[0] in FIELD_ORDER else " (required)"), "default": "", "type": "text", "values": [], "required": "opt" not in a and a[0] not in FIELD_ORDER}
                       for a in args[1:] if a[1].rstrip("[]") in ("int", "float", "data")]
             if any(a[1].rstrip("[]") not in ("int", "float", "data") and "opt" not in a for a in args[1:]):
                 continue
@@ -590,6 +597,10 @@ def enums(func, args):
             args[p.name] = e[args[p.name]]
 
 
+# Fields that some plugins insist on although the file tells: which field comes first, plus 2 for one frame per field.
+FIELD_ORDER = {"field": 2, "order": 0}
+
+
 def call(key, clip, args, gpu):
     if key == "QTGMC":
         from vsdeinterlace import QTempGaussMC
@@ -603,7 +614,11 @@ def call(key, clip, args, gpu):
         f = getattr(__import__(space), name)
         enums(f, args)
         return f(clip, **args)
-    return getattr(getattr(core, space), name)(clip, **args)
+    f = getattr(getattr(core, space), name)
+    for p, rate in FIELD_ORDER.items():
+        if re.search(rf"\b{p}:int;", f.signature) and p not in args:
+            args[p] = rate + (clip.get_frame(0).props.get("_FieldBased", 2) == 2)
+    return f(clip, **args)
 
 
 def apply(clip, key, args, only="", merge=100, region="", gpu=False):
@@ -665,31 +680,92 @@ def main():
     serve([vs.get_output(1).clip, out])
 
 
+class Buffer:
+    """Makes the frames after the one on screen before they are asked for, and keeps the made ones while there is room."""
+    def __init__(self, clip, limit):
+        self.clip, self.held, self.at, self.want = clip, {}, 0, 1
+        self.room = max(16, int(limit // (clip.width * clip.height * 3)))
+        self.changed = threading.Condition()
+        threading.Thread(target=self.fill, daemon=True).start()
+
+    def end(self):
+        return min(self.at + min(self.want, self.room - 8), self.clip.num_frames)
+
+    def made(self, n):
+        return n in self.held and self.held[n].done()
+
+    def wake(self, _):
+        with self.changed:
+            self.changed.notify()
+
+    def request(self, n):
+        if n not in self.held:
+            if len(self.held) >= self.room:
+                spare = [i for i in self.held if not self.at <= i < self.end()]
+                del self.held[max(spare, key=lambda i: abs(i - self.at))]
+            self.held[n] = self.clip.get_frame_async(n)
+            self.held[n].add_done_callback(self.wake)
+        return self.held[n]
+
+    def fill(self):
+        with self.changed:
+            while True:
+                missing = (i for i in range(self.at, self.end()) if i not in self.held)
+                n = next(missing, None) if sum(not f.done() for f in self.held.values()) < 8 else None
+                if n is None:
+                    self.changed.wait()
+                else:
+                    self.request(n)
+
+    def get(self, n, want):
+        with self.changed:
+            self.at, self.want = n, want
+            frame = self.request(n)
+            self.changed.notify()
+        return frame.result()
+
+    def state(self):
+        """How many frames from here on are made, and how many will be."""
+        with self.changed:
+            ready = next((i for i in range(self.at, self.clip.num_frames) if not self.made(i)), self.clip.num_frames) - self.at
+            return ready, max(ready, self.end() - self.at)
+
+
 def serve(clips):
-    """Answers each "frame times" on stdin (that part of the source's frames, each divided into `times`) with the original and the result: "width height width height fps" (the rate of the result, as two numbers), then the RGB bytes of both."""
+    """Answers each "frame times ahead" on stdin: that part of the source's frames, each divided into `times`, with so many seconds made ahead.
+
+    The answer is a line, "width height width height fps ready goal" (the rate of the result as two numbers, then the state
+    of the buffer), and the red, green and blue planes of the original and the result. "?" is answered with "ready goal" alone.
+    """
     import numpy
 
     # Plugins may print; that must not end up among the pictures.
     answer = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     rate = (clips[1].fps.numerator, clips[1].fps.denominator)
-    clips = [convert(c, vs.RGB24) for c in clips]
-    ahead, last, times = {}, None, 0
+    source, result = (convert(c, vs.RGB24) for c in clips)
+    free = next(int(line.split()[1]) * 1024 for line in open("/proc/meminfo") if line.startswith("MemAvailable"))
+    buffer = Buffer(result, min(2e9, free / 3))
+    ahead, last = {}, None
     for line in sys.stdin:
-        n, new = map(int, line.split())
-        if new != times:
-            ahead, last, times = {}, None, new
-        total = clips[0].num_frames * times
-        n = min(n, total - 1)
-        # Played in order: the next ones are made meanwhile.
-        wanted = range(n, min(n + (8 if last == n - 1 else 1), total))
-        ahead = {i: ahead.get(i) or [c.get_frame_async(min(i * c.num_frames // total, c.num_frames - 1)) for c in clips] for i in wanted}
-        frames = [f.result() for f in ahead.pop(n)]
-        answer.write(b"%d %d %d %d %d %d\n" % (*(v for f in frames for v in (f.width, f.height)), *rate))
+        if line.strip() == "?":
+            answer.write(b"%d %d\n" % buffer.state())
+            answer.flush()
+            continue
+        n, times, seconds = map(int, line.split())
+        n = min(n, source.num_frames * times - 1)
+        # The original is quick to read, so only a few are made ahead when it is played in order.
+        here = n // times
+        wanted = range(here, min(here + (8 if last in (here, here - 1) else 1), source.num_frames))
+        ahead = {i: ahead.get(i) or source.get_frame_async(i) for i in wanted}
+        after = min(n * result.num_frames // (source.num_frames * times), result.num_frames - 1)
+        frames = [ahead[here].result(), buffer.get(after, max(1, int(seconds * rate[0] / rate[1] if rate[0] else seconds * 25)))]
+        answer.write(b"%d %d %d %d %d %d %d %d\n" % (*(v for f in frames for v in (f.width, f.height)), *rate, *buffer.state()))
         for f in frames:
-            answer.write(numpy.dstack([numpy.asarray(f[p]) for p in range(3)]).tobytes())
+            for p in range(3):
+                answer.write(numpy.asarray(f[p]).tobytes())
         answer.flush()
-        last = n
+        last = here
 
 
 if __name__ == "__main__":

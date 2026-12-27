@@ -4,9 +4,9 @@ use crate::engine::{Cmd, Msg, Out, Res};
 use crate::model::*;
 use crate::problems;
 use crate::queue::{self, Step, boxed, data_dir, quote};
-use eframe::egui::ColorImage;
+use eframe::egui::{Color32, ColorImage};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -407,12 +407,14 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
     let watcher = out.clone();
     std::thread::spawn(move || queue::watch(watcher));
     let mut rate = None;
+    let mut later = VecDeque::new();
     loop {
-        let cmd = match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+        let cmd = match later.pop_front().map_or_else(|| rx.recv_timeout(std::time::Duration::from_secs(300)), Ok) {
             Ok(c) => c,
             // Nobody is looking at the preview: give its memory back.
             Err(RecvTimeoutError::Timeout) => {
                 n.player = None;
+                out.send(Msg::Buffer { ready: 0, goal: 0 });
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -428,13 +430,18 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
         let doing = match &cmd {
             Cmd::Load(p) => format!("Open {}", p.display()),
             Cmd::Set { model, field, value } => format!("Change {field} ({model}) to \"{value}\""),
-            Cmd::Preview { frame, times } => format!("Preview of frame {}", frame / times),
+            Cmd::Preview { frame, times, .. } => format!("Preview of frame {}", frame / times),
             Cmd::Add { .. } => "Create the conversion".into(),
             Cmd::Job { action, .. } => format!("Queue: {action}"),
             Cmd::Script => "Show the script".into(),
             _ => "Other action".into(),
         };
+        let playing = matches!(cmd, Cmd::Preview { .. });
         if let Err(text) = n.handle(cmd) {
+            if playing {
+                // The next frames would only fail in the same way.
+                later.extend(rx.try_iter().filter(|c| !matches!(c, Cmd::Preview { .. })));
+            }
             let file = n.media.as_ref().map(|m| format!("\n\nOPEN FILE\n{}\n{:?}", m.path.display(), m.video)).unwrap_or_default();
             let text = if text.contains("\n\n") { text } else { text + "\n\n" };
             problems::save(&doing, &(text.clone() + &file));
@@ -507,18 +514,30 @@ struct Player {
 }
 
 impl Player {
-    fn frame(&mut self, n: u32, times: u32) -> std::io::Result<[ColorImage; 2]> {
-        writeln!(self.ask, "{n} {times}")?;
-        let mut head = String::new();
-        self.answer.read_line(&mut head)?;
-        let sizes: Vec<usize> = head.split_whitespace().filter_map(|n| n.parse().ok()).collect();
-        let [a, b, c, d, num, den] = sizes[..] else { return Err(std::io::ErrorKind::UnexpectedEof.into()) };
+    fn frame(&mut self, n: u32, times: u32, ahead: u32) -> std::io::Result<([ColorImage; 2], [u32; 2])> {
+        writeln!(self.ask, "{n} {times} {ahead}")?;
+        let [a, b, c, d, num, den, ready, goal] = self.numbers()?;
         self.fps = num as f64 / den.max(1) as f64;
         let mut picture = |w: usize, h: usize| {
-            let mut rgb = vec![0; w * h * 3];
-            self.answer.read_exact(&mut rgb).map(|_| ColorImage::from_rgb([w, h], &rgb))
+            let mut planes = vec![0; w * h * 3];
+            self.answer.read_exact(&mut planes)?;
+            let (r, gb) = planes.split_at(w * h);
+            let (g, b) = gb.split_at(w * h);
+            Ok::<_, std::io::Error>(ColorImage::new([w, h], r.iter().zip(g).zip(b).map(|((r, g), b)| Color32::from_rgb(*r, *g, *b)).collect()))
         };
-        Ok([picture(a, b)?, picture(c, d)?])
+        Ok(([picture(a, b)?, picture(c, d)?], [ready as u32, goal as u32]))
+    }
+
+    fn buffer(&mut self) -> std::io::Result<[u32; 2]> {
+        writeln!(self.ask, "?")?;
+        Ok(self.numbers()?.map(|n| n as u32))
+    }
+
+    fn numbers<const N: usize>(&mut self) -> std::io::Result<[usize; N]> {
+        let mut line = String::new();
+        self.answer.read_line(&mut line)?;
+        let all: Vec<usize> = line.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        all.try_into().map_err(|_| std::io::ErrorKind::UnexpectedEof.into())
     }
 }
 
@@ -927,7 +946,13 @@ impl Native {
                 self.out.send(Msg::Jobs(queue::runs()));
                 Ok(())
             }
-            Cmd::Preview { frame, times } => self.preview(frame, times),
+            Cmd::Preview { frame, times, ahead } => self.preview(frame, times, ahead),
+            Cmd::Buffer => {
+                // A helper that died is reported by the next picture.
+                let [ready, goal] = self.player.as_mut().and_then(|p| p.buffer().ok()).unwrap_or([0; 2]);
+                self.out.send(Msg::Buffer { ready, goal });
+                Ok(())
+            }
             Cmd::Script => {
                 let m = self.media.as_ref().ok_or("Open a video first")?;
                 self.out.send(Msg::Script(self.script(m, false)?.0));
@@ -1158,6 +1183,7 @@ impl Native {
             "auto" => "L-SMASH",
             r => r,
         };
+        let start = s.len();
         let _ = match reader {
             // A variable rate becomes constant here, so that the sound stays in step.
             "BestSource" => writeln!(s, "clip = core.bs.VideoSource({file}, track={}, cachepath={index}, fpsnum={}, fpsden={})", v.index, if v.vfr { v.fps.0 } else { -1 }, v.fps.1),
@@ -1166,7 +1192,12 @@ impl Native {
         };
         let scan = if get("scan") == "auto" { v.scan } else { get("scan") };
         let field = ["progressive", "bff", "tff"].iter().position(|s| *s == scan).unwrap_or(0);
-        let _ = writeln!(s, "clip = core.std.SetFrameProps(clip, _FieldBased={field}, _Matrix={matrix})\nsource = clip");
+        let _ = writeln!(s, "clip = core.std.SetFrameProps(clip, _FieldBased={field}, _Matrix={matrix})");
+        if preview {
+            // A reader of its own: the filters are read far ahead, and one reader would jump between the two places.
+            let again = s[start..].to_string();
+            s = s + "source = clip\n" + &again;
+        }
 
         let mut chain: Vec<(i64, String)> = vec![];
         let sides = ["cropLeft", "cropRight", "cropTop", "cropBottom"].map(|n| self.number(FILTER, n));
@@ -1235,7 +1266,7 @@ impl Native {
         Ok((s, needed))
     }
 
-    fn preview(&mut self, frame: u32, times: u32) -> Res<()> {
+    fn preview(&mut self, frame: u32, times: u32, ahead: u32) -> Res<()> {
         let m = self.media.as_ref().ok_or("Open a video first")?;
         let script = self.script(m, true)?.0;
         let pars = [m.video.par, self.shape(m)?.2].map(|(w, h)| w as f32 / h as f32);
@@ -1255,10 +1286,11 @@ impl Native {
                 Player { script, fps: 0.0, child, ask, answer }
             }
         };
-        match player.frame(frame, times) {
-            Ok([before, after]) => {
+        match player.frame(frame, times, ahead) {
+            Ok(([before, after], [ready, goal])) => {
                 let times = (player.fps * m.video.fps.1 as f64 / m.video.fps.0.max(1) as f64).round().clamp(1.0, 8.0) as u32;
-                self.out.send(Msg::Preview { before, after, pars, times });
+                self.out.send(Msg::Preview { frame, before, after, pars, times });
+                self.out.send(Msg::Buffer { ready, goal });
             }
             Err(_) => {
                 let status = player.child.wait().map_err(err)?;
@@ -1733,14 +1765,14 @@ mod tests {
         // Near the end, so that reading ahead has to stop there; then one far back; then with another script.
         for (frame, crop) in [(57, "0"), (58, "0"), (59, "0"), (3, "0"), (3, "8")] {
             n.set(FILTER, "cropTop", crop).unwrap();
-            n.preview(frame, 1).unwrap();
+            n.preview(frame, 1, 0).unwrap();
             let (before, after) = rx.try_iter().find_map(|m| if let Msg::Preview { before, after, .. } = m { Some((before, after)) } else { None }).unwrap();
             assert_eq!((before.resolution(), after.resolution()), ([720, 480], [720, 480 - crop.parse::<usize>().unwrap()]));
         }
         n.set(FILTER, "cropTop", "0").unwrap();
         // The preview shows the new shape of the result, and the file's own for the original.
         n.set(FILTER, "outputPar", "2:1").unwrap();
-        n.preview(3, 1).unwrap();
+        n.preview(3, 1, 0).unwrap();
         assert!(rx.try_iter().any(|m| matches!(m, Msg::Preview { pars, .. } if pars == [213.0 / 250.0, 2.0])));
         n.set(FILTER, "outputPar", "").unwrap();
         // The frame rate foretold is the one that comes out.
@@ -1751,16 +1783,23 @@ mod tests {
         // Both fields of a source frame can be seen, up to the last one.
         rx.try_iter().for_each(drop);
         for frame in [116, 117, 118, 119] {
-            n.preview(frame, 2).unwrap();
+            n.preview(frame, 2, 1).unwrap();
         }
         let seen: Vec<_> = rx.try_iter().filter_map(|m| if let Msg::Preview { before, after, times, .. } = m { Some((before, after, times)) } else { None }).collect();
         assert!(seen.iter().all(|s| s.2 == 2) && seen[0].0 == seen[1].0 && seen[1].0 != seen[2].0);
         assert!(seen.windows(2).all(|s| s[0].1 != s[1].1));
+        // Made ahead without a picture being asked for, and never past the end.
+        for (frame, goal) in [(20, 59), (100, 20)] {
+            n.preview(frame, 2, 1).unwrap();
+            while n.player.as_mut().unwrap().buffer().unwrap() != [goal, goal] {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
         n.set(FILTER, "vsUsestd.SelectEvery", "true").unwrap();
         n.set(FILTER, "vsstd.SelectEvery:cycle", "4").unwrap();
         n.set(FILTER, "vsstd.SelectEvery:offsets", "0").unwrap();
         assert_eq!(fps(&n), (5994.0, false));
-        n.preview(3, 1).unwrap();
+        n.preview(3, 1, 0).unwrap();
         assert_eq!(fps(&n), (1499.0, true));
         n.set(FILTER, "vsUsestd.SelectEvery", "false").unwrap();
         n.set(FILTER, "changeFps", "25").unwrap();
@@ -1769,7 +1808,7 @@ mod tests {
         n.set(FILTER, "vsQTGMC:fps", "normal").unwrap();
         n.set(FILTER, "vsUsestd.BoxBlur", "true").unwrap();
         n.set(FILTER, "vsstd.BoxBlur:hradius", "-5").unwrap();
-        let report = n.preview(3, 1).unwrap_err();
+        let report = n.preview(3, 1, 0).unwrap_err();
         assert!(report.contains("radius") && report.contains("VAPOURSYNTH SCRIPT"), "{report}");
         n.set(FILTER, "vsstd.BoxBlur:hradius", "").unwrap();
         n.set(FILTER, "vsUsestd.BoxBlur", "false").unwrap();
