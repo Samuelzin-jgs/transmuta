@@ -1,39 +1,65 @@
 # <img src="assets/transmuta.svg" width="40" align="top" alt=""> Transmuta
 
-Conversor de vídeo em Rust (egui) com motor próprio: receitas por tipo de vídeo, filtros com presets e cada ajuste explicado. Os ajustes vêm do
-que o FFmpeg e o VapourSynth dizem de si mesmos, então cada codec e filtro instalado aparece sozinho.
+A video converter that is easy to use and has the filters of the professionals: recipes for tapes, DVDs, old film and animation, presets for
+every suggested filter, every setting explained, and a live preview beside the original. Written in Rust, on top of FFmpeg and VapourSynth.
 
-    ./instalar.sh
+## Install
 
-Isso põe o programa em `~/.local/bin` e no menu de aplicativos, já com o VapourSynth e os 107 plugins. Rode de novo para atualizar.
+Everything is in the package: Python, VapourSynth, the plugins and FFmpeg.
 
-- **Pelo pacote** (cerca de 500 MB, feito por `pacote.sh`): extraia e rode `instalar.sh`. Não precisa compilar nada.
-- **Pelo repositório:** o mesmo comando compila (precisa do Rust) e usa os plugins já instalados. Num computador novo, instale o pacote primeiro.
-- Arraste um vídeo para a janela para abri-lo. Isso usa o X11 (no Wayland, pelo XWayland).
-- Precisa de `ffmpeg` e `ffprobe` no PATH. Só Linux x86_64; o limite de memória usa systemd.
-- Tudo fica em `~/.local/share/transmuta` (fila, relatórios de erro, VapourSynth) e `~/.config/transmuta` (ajustes).
-- **Settings › Classic layout** mostra todas as abas, organizadas como no [Hybrid](https://www.selur.de/).
-- Seus presets de filtros ficam em `~/.config/transmuta/presets.json`.
-- No layout clássico, **Tools › Use the original engine** volta ao Hybrid, controlado pela API dele. Não abra os dois Hybrids juntos.
+| System | File | How |
+|---|---|---|
+| Linux, x86_64 and arm64 | `.AppImage` | `chmod +x` it and open it. Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). |
+| Windows 10/11, x86_64 | `-setup.exe` | Run it. No administrator needed. |
+| Windows 11, arm64 | `-setup.exe` | Run it. The window is native; the plugins and FFmpeg are x86_64, which Windows runs by emulation, so they are slower. |
+| macOS 15 or newer, Apple and Intel | `.dmg` | Drag Transmuta to Applications. |
 
-| Arquivo | Conteúdo |
+The files are not signed with a paid certificate, so the first time:
+
+- **Windows** may show "Windows protected your PC": More info › Run anyway.
+- **macOS** says it cannot check the app: open System Settings › Privacy & Security and choose Open Anyway.
+
+## Use
+
+- Drag a video into the window. Pick a recipe, or add filters one by one; the preview follows.
+- **Cut** under the preview keeps or removes parts. **Size** has 4:3 and 16:9 sizes, and 4fsc ones for vhs-decode tapes.
+- **Settings › Classic layout** shows every tab, organized as in [Hybrid](https://www.selur.de/).
+- Conversions go on when the window is closed. A failed one leaves a full report in **Errors**.
+
+Everything is kept in your home folder: `.local/share/transmuta` (queue, reports), `.cache/transmuta` (video indexes) and `.config/transmuta`
+(settings, and your own presets in `presets.json`).
+
+What differs between systems:
+
+- A few plugins do not exist for every system. They are named in `runtime/missing.txt` inside the package, and the program does not show them.
+- The memory limit of a conversion works only on Linux with systemd.
+- Using the original Hybrid as the engine (classic layout, Tools) works only on Linux.
+
+## Build
+
+    python3 pacote.py ~/.local/share/transmuta/runtime   # Python, VapourSynth, plugins, FFmpeg: about 1.5 GB
+    ./instalar.sh                                        # Linux: builds and puts it in ~/.local/bin and in the menu
+
+Pushing a `release/**` branch builds and tests the packages of every system on GitHub.
+
+| File | What it is |
 |---|---|
-| `src/native.rs` | motor próprio: ajustes, script e comandos |
-| `src/motor.py` | descreve e aplica os filtros, faz a prévia |
-| `src/limits.txt` | limites que os próprios plugins informam, para os sliders |
-| `src/explain.txt` | nome e explicação de cada parâmetro dos filtros |
-| `src/presets.json` | receitas, filtros sugeridos e seus presets |
-| `src/queue.rs` | fila, em processo separado (`transmuta --fila`) |
-| `src/problems.rs` | relatórios da aba Errors |
-| `src/engine.rs` | motor original (Hybrid) |
-| `src/preview.rs` | prévia: tocar, comparar, zoom, janela separada |
-| `src/simple.rs` | janela simples, a padrão |
-| `src/model.rs`, `src/main.rs` | dados e regras; janela clássica |
+| `src/native.rs` | the engine: settings, script and commands |
+| `src/motor.py` | describes and applies the filters, renders the preview |
+| `src/limits.txt`, `src/explain.txt` | limits, names and explanations of the filter parameters |
+| `src/presets.json` | recipes, suggested filters and their presets |
+| `src/queue.rs` | the queue, a process of its own (`transmuta --fila`) |
+| `src/problems.rs` | the reports of the Errors page |
+| `src/engine.rs` | the original engine (Hybrid) |
+| `src/preview.rs` | the preview: play, compare, zoom, cut |
+| `src/simple.rs` | the default window |
+| `src/model.rs`, `src/main.rs` | data and rules; classic window |
+| `plugins.txt`, `pacote.py` | the plugins of the package, and what collects them |
+| `pacote.sh` | makes the AppImage, the disk image and the installers |
 
-`cargo test` é rápido. `cargo test -- --ignored` converte vídeos de verdade em todos os codecs (use um `HOME` separado).
+`cargo test` is quick. `cargo test -- --ignored` converts real videos with every codec (use another `HOME`).
 
-`pacote.sh` monta o pacote em `target/`. `creditos.py` gera [CREDITOS.md](CREDITOS.md) a partir dos plugins instalados e para se algum estiver sem crédito.
+## Credits
 
-## Créditos
-
-A organização da janela clássica vem do Hybrid, de Selur, que também reuniu e compilou os plugins. Autores e licenças de cada um: [CREDITOS.md](CREDITOS.md).
+Transmuta stands on the work of others: FFmpeg, VapourSynth, vs-jetpack and more than a hundred plugins. The organization of the classic window
+comes from Hybrid, by Selur, who also collected, maintains and builds many of the plugins. All authors, licences and addresses: [CREDITS.md](CREDITS.md).

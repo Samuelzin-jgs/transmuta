@@ -868,6 +868,9 @@ def main():
     if mode == "info":
         print(json.dumps({"frames": out.num_frames, "width": out.width, "height": out.height, "fps": [out.fps.numerator, out.fps.denominator], "format": out.format.name}))
         return
+    if mode == "pipe":
+        out.output(sys.stdout.buffer, y4m=True)
+        return
     serve([vs.get_output(1).clip, out])
 
 
@@ -929,13 +932,14 @@ def serve(clips):
     of the buffer), and the red, green and blue planes of the original and the result. "?" is answered with "ready goal" alone.
     """
     import numpy
+    import psutil
 
     # Plugins may print; that must not end up among the pictures.
     answer = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     rate = (clips[1].fps.numerator, clips[1].fps.denominator)
     source, result = (convert(c, vs.RGB24) for c in clips)
-    free = next(int(line.split()[1]) * 1024 for line in open("/proc/meminfo") if line.startswith("MemAvailable"))
+    free = psutil.virtual_memory().available
     buffer = Buffer(result, min(2e9, free / 3))
     ahead, last = {}, None
     for line in sys.stdin:

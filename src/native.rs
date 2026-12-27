@@ -3,7 +3,7 @@
 use crate::engine::{Cmd, Msg, Out, Res};
 use crate::model::*;
 use crate::problems;
-use crate::queue::{self, Step, boxed, data_dir, quote};
+use crate::queue::{self, Step, boxed, data_dir, quote, runtime};
 use eframe::egui::{Color32, ColorImage};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -209,7 +209,7 @@ fn pair(v: &Value, by: char) -> (i64, i64) {
 }
 
 fn probe(args: &[&str], path: &Path) -> Res<Value> {
-    let out = Command::new("ffprobe").args(["-v", "error", "-of", "json"]).args(args).arg("-i").arg(path).output();
+    let out = queue::tool("ffprobe").args(["-v", "error", "-of", "json"]).args(args).arg("-i").arg(path).output();
     let out = out.map_err(|e| format!("ffprobe: {e}"))?;
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     if v["streams"].is_array() || v["frames"].is_array() { Ok(v) } else { Err(format!("FFmpeg could not open {}: {}\n\nFFPROBE {}\n{}", path.display(), problems::cause_or_first(&String::from_utf8_lossy(&out.stderr)), args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
@@ -468,30 +468,13 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
     }
 }
 
-/// The parts of VapourSynth, unpacked by `instalar.sh`.
-pub fn runtime() -> PathBuf {
-    // VSScript compares real paths, so links must be resolved.
-    let r = data_dir().join("runtime");
-    r.canonicalize().unwrap_or(r)
-}
-
-/// Environment for the bundled Python and vspipe, apart from the VapourSynth of the system.
-fn runtime_env() -> Vec<(&'static str, String)> {
-    let r = runtime().display().to_string();
-    vec![
-        ("PYTHONHOME", r.clone()),
-        ("LD_LIBRARY_PATH", format!("{r}/lib")),
-        ("XDG_CONFIG_HOME", format!("{r}/config")),
-        ("PYTHONDONTWRITEBYTECODE", "1".into()),
-    ]
-}
+/// Our helper in the Python of the package, apart from any other Python of the system.
+const HELPER: [&str; 4] = ["-I", "-B", "-X", "utf8"];
 
 fn python(memory: i64, args: &[&str]) -> Command {
-    let python = runtime().join("bin/python3.14").display().to_string();
-    let script = data_dir().join("motor.py").display().to_string();
-    let mut c = boxed(memory, 0);
-    c.arg("env").args(runtime_env().iter().map(|(k, v)| format!("{k}={v}"))).args([&python, &script]).args(args);
-    c
+    let mut c = queue::tool(runtime().join(if cfg!(windows) { "python.exe" } else { "bin/python3.14" }));
+    c.args(HELPER).arg(data_dir().join("motor.py")).args(args);
+    boxed(memory, 0, c)
 }
 
 fn motor(memory: i64, args: &[&str]) -> Res<Vec<u8>> {
@@ -560,9 +543,8 @@ fn filters() -> Res<Value> {
     let source = include_str!("motor.py");
     let dir = data_dir();
     let r = runtime();
-    let vs = r.join("lib/python3.14/site-packages/vapoursynth");
-    let python = r.join("bin/python3.14");
-    let meta = fs::metadata(&python).map_err(|_| format!("VapourSynth is missing in {}. Run instalar.sh.", r.display()))?;
+    let python = r.join(if cfg!(windows) { "python.exe" } else { "bin/python3.14" });
+    let meta = fs::metadata(&python).map_err(|_| format!("VapourSynth is missing in {}. Install Transmuta again.", r.display()))?;
     let err = |e: std::io::Error| e.to_string();
     let limits = include_str!("limits.txt");
     fs::write(dir.join("motor.py"), source).map_err(err)?;
@@ -570,11 +552,8 @@ fn filters() -> Res<Value> {
     fs::write(dir.join("limits.txt"), limits).map_err(err)?;
     fs::write(dir.join("explain.txt"), explain).map_err(err)?;
     let mtime = meta.modified().map_err(err)?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    fs::create_dir_all(r.join("config/vapoursynth")).map_err(err)?;
-    let line = format!("{} = [{}, {}, \"{mtime}\"]\n", py(&vs.join("libvsscript.so").to_string_lossy()), py(&python.to_string_lossy()), py(&r.join("lib/libpython3.14.so").to_string_lossy()));
-    fs::write(r.join("config/vapoursynth/vapoursynth.toml"), line).map_err(err)?;
     let mut h = DefaultHasher::new();
-    (source, limits, explain, mtime).hash(&mut h);
+    (source, limits, explain, mtime, env!("CARGO_PKG_VERSION")).hash(&mut h);
     let cache = dir.join(format!("filtros-{:x}.json", h.finish()));
     if let Some(v) = fs::read(&cache).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         return Ok(v);
@@ -595,7 +574,7 @@ fn settings_file() -> PathBuf {
 }
 
 fn ffmpeg(args: &[&str]) -> Res<String> {
-    let o = Command::new("ffmpeg").arg("-hide_banner").args(args).output().map_err(|e| format!("ffmpeg not found: {e}"))?;
+    let o = queue::tool("ffmpeg").arg("-hide_banner").args(args).output().map_err(|e| format!("ffmpeg not found: {e}"))?;
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -1128,7 +1107,7 @@ impl Native {
         for i in 1..=5 {
             let at = (m.duration * i as f64 / 6.0).to_string();
             let map = format!("0:{}", m.video.index);
-            let o = Command::new("ffmpeg")
+            let o = queue::tool("ffmpeg")
                 .args(["-hide_banner", "-nostdin", "-ss", &at, "-i"])
                 .arg(&m.path)
                 .args(["-map", &map, "-frames:v", "12", "-vf", "cropdetect=limit=24/255:round=2:reset=0", "-f", "null", "-"])
@@ -1523,7 +1502,7 @@ impl Native {
         }
 
         if pass == 1 {
-            o.push("-an -sn -f null /dev/null".into());
+            o.push("-an -sn -f null -".into());
         } else {
             self.other_streams(m, &ext, dir, main, piped, burn.map(|b| b.0), &mut inputs, &mut o)?;
             if mp4 {
@@ -1535,10 +1514,8 @@ impl Native {
         if !piped {
             return Ok(ffmpeg);
         }
-        let env: Vec<String> = runtime_env().iter().map(|(k, v)| format!("{k}={}", quote(v))).collect();
-        let vspipe = runtime().join("lib/python3.14/site-packages/vapoursynth/vspipe");
         // The pipe hands over the whole chain, so -nostdin must not cut it off.
-        Ok(format!("env {} {} -c y4m script.vpy - | {}", env.join(" "), quote(&vspipe.to_string_lossy()), ffmpeg.replace(" -nostdin", "")))
+        Ok(format!("{} {} {} pipe script.vpy | {}", queue::PYTHON, HELPER.join(" "), quote(&data_dir().join("motor.py").to_string_lossy()), ffmpeg.replace(" -nostdin", "")))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1785,9 +1762,8 @@ mod tests {
     fn gpu_expressions_match() {
         filters().unwrap();
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/test_motor.py");
-        let mut c = boxed(40, 0);
-        c.arg("env").args(runtime_env().iter().map(|(k, v)| format!("{k}={v}"))).arg(format!("PYTHONPATH={}", data_dir().display()));
-        let out = c.arg(runtime().join("bin/python3.14")).arg(script).output().unwrap();
+        let line = format!("import runpy, sys; sys.path.insert(0, {}); runpy.run_path({})", py(&data_dir().to_string_lossy()), py(script));
+        let out = queue::tool(runtime().join(if cfg!(windows) { "python.exe" } else { "bin/python3.14" })).args(HELPER).args(["-c", &line]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
@@ -1800,7 +1776,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut n = Native::new(Out { tx, ctx: Default::default() }).unwrap();
         for (name, height, colour) in [("a.mkv", 626, "yuv422p10le"), ("b.mkv", 625, "yuv444p10le")] {
-            let made = Command::new("ffmpeg")
+            let made = queue::tool("ffmpeg")
                 .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
                 .arg(format!("testsrc2=s=1200x{height}:r=25:d=1,format=yuv444p10le,crop=1135:{height}:0:0:exact=1,format={colour},setsar=259/311:max=1000,setfield=tff"))
                 .args(["-c:v", "ffv1"])
@@ -1829,7 +1805,7 @@ mod tests {
         // Interlaced, 10 bits, odd pixel shape, two languages, a subtitle and a chapter.
         fs::write(dir.join("s.srt"), "1\n00:00:00,200 --> 00:00:01,500\nHello\n").unwrap();
         fs::write(dir.join("c.txt"), ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=2000\ntitle=Two\n").unwrap();
-        let made = Command::new("ffmpeg")
+        let made = queue::tool("ffmpeg")
             .current_dir(&dir)
             .args("-v error -f lavfi -i testsrc2=s=720x480:r=60000/1001:d=2 -f lavfi -i sine=440:d=2 -i s.srt -i c.txt -map 0 -map 1 -map 1 -map 2 -map_chapters 3 -vf format=yuv422p10le,interlace,setsar=852/1000:max=10000 -c:v ffv1 -c:a flac -metadata:s:a:0 language=jpn -metadata:s:a:1 language=por -attach s.srt -metadata:s:t mimetype=text/plain".split(' '))
             .arg(&clip)

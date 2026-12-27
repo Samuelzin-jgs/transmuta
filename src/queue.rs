@@ -7,11 +7,10 @@ use crate::engine::{Msg, Out, Res};
 use crate::model::*;
 use crate::problems;
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub struct Step {
@@ -31,19 +30,59 @@ pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// A command with a memory limit of its own (percent of the machine), so that when memory runs out
-/// the system ends the conversion and not the window or other programs.
-pub fn boxed(memory: i64, nice: i64) -> Command {
-    static SCOPES: OnceLock<bool> = OnceLock::new();
+/// VapourSynth with its plugins: next to the program in a release, else where `instalar.sh` puts it.
+pub fn runtime() -> PathBuf {
+    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).unwrap_or_default();
+    let here = exe.parent().unwrap_or(Path::new(""));
+    // The second is a macOS application.
+    [here.join("runtime"), here.join("../Resources/runtime")].into_iter().find(|r| r.is_dir()).unwrap_or_else(|| data_dir().join("runtime"))
+}
+
+/// Python's name in the runtime. It is on the PATH of `tool`.
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3.14" };
+
+/// A program of the package or, without one there, of the system.
+pub fn tool(name: impl AsRef<OsStr>) -> Command {
+    let own = [runtime(), runtime().join("bin")];
+    let system = std::env::var_os("PATH").unwrap_or_default();
+    let mut c = Command::new(name);
+    c.env("PATH", std::env::join_paths(own.into_iter().chain(std::env::split_paths(&system))).unwrap_or(system.clone()));
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    c
+}
+
+/// Runs a line of shell. Windows has none, so BusyBox is in the package.
+pub fn shell(line: &str) -> Command {
+    let mut c = tool(if cfg!(windows) { "busybox" } else { "bash" });
+    c.args(if cfg!(windows) { &["bash", "-c"][..] } else { &["-c"] }).arg(line);
+    c
+}
+
+/// The same command with a lower priority and, on Linux with systemd, a memory limit of its own (percent of the
+/// machine), so that when memory runs out the system ends the conversion and not the window or other programs.
+#[cfg(unix)]
+pub fn boxed(memory: i64, nice: i64, command: Command) -> Command {
+    use std::os::unix::process::CommandExt;
+    static SCOPES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let scopes = *SCOPES.get_or_init(|| {
         Command::new("systemd-run").args(["--user", "--scope", "-q", "true"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     });
-    let mut c = Command::new(if scopes { "systemd-run" } else { "nice" });
+    let mut c = tool(if scopes { "systemd-run" } else { "nice" });
     if scopes {
         c.args(["--user", "--scope", "-q", "-p", &format!("MemoryMax={memory}%"), "-p", "MemorySwapMax=0", "nice"]);
     }
-    c.args(["-n", &nice.to_string()]);
+    c.args(["-n", &nice.to_string()]).arg(command.get_program()).args(command.get_args());
+    // A group of its own, to end all of it at once.
+    c.process_group(0);
     c
+}
+
+#[cfg(windows)]
+pub fn boxed(_memory: i64, nice: i64, mut command: Command) -> Command {
+    // Without a window, and below the normal priority.
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000 | if nice > 0 { 0x4000 } else { 0 });
+    command
 }
 
 pub fn new_dir() -> Res<PathBuf> {
@@ -103,9 +142,17 @@ pub fn act(action: &str, id: &str) -> Res<()> {
     match action {
         "start" => {
             fs::write(dir.join("ir"), "").map_err(err)?;
-            let me = std::env::current_exe().map_err(err)?;
+            let mut me = std::env::current_exe().map_err(err)?;
+            // An AppImage is gone with its window, so the queue opens it again.
+            if let (Some(dir), Some(image)) = (std::env::var_os("APPDIR"), std::env::var_os("APPIMAGE"))
+                && me.starts_with(dir)
+            {
+                me = image.into();
+            }
+            let mut queue = Command::new(me);
+            queue.arg("--fila");
             // In a scope of its own too: what ends the window must not end the queue.
-            let mut child = boxed(40, 0).arg(me).arg("--fila").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(err)?;
+            let mut child = boxed(40, 0, queue).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?;
             std::thread::spawn(move || child.wait());
         }
         "stop" | "remove" => {
@@ -131,9 +178,11 @@ pub fn act(action: &str, id: &str) -> Res<()> {
 
 fn kill(dir: &Path) {
     let pid = read(dir, "pid");
-    // The group: vspipe and ffmpeg together.
+    // All of it: VapourSynth and ffmpeg together.
     if pid.parse::<u32>().is_ok_and(|p| p > 1) {
-        let _ = Command::new("kill").args(["-TERM", "--", &format!("-{pid}")]).stderr(Stdio::null()).status();
+        let mut c = if cfg!(windows) { tool("taskkill") } else { tool("kill") };
+        let group = format!("-{pid}");
+        let _ = c.args(if cfg!(windows) { ["/F", "/T", "/PID", &pid] } else { ["-s", "TERM", "--", &group] }).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 
@@ -165,13 +214,12 @@ fn run(dir: &Path) -> Res<()> {
         let save = |states: &[&str]| fs::write(dir.join("estado.novo"), states.join("\n")).and_then(|_| fs::rename(dir.join("estado.novo"), dir.join("estado")));
         save(&states).map_err(err)?;
         let log = File::options().create(true).append(true).open(dir.join("log")).map_err(err)?;
-        let child = boxed(job["memory"].as_i64().unwrap_or(40), job["nice"].as_i64().unwrap_or(10))
-            .args(["bash", "-c", &format!("set -o pipefail; {}", text(&step["command"]))])
+        let line = shell(&format!("set -o pipefail; {}", text(&step["command"])));
+        let child = boxed(job["memory"].as_i64().unwrap_or(40), job["nice"].as_i64().unwrap_or(10), line)
             .current_dir(dir)
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(err)?)
             .stderr(log)
-            .process_group(0)
             .spawn();
         let ended;
         let ok = match child {
@@ -262,7 +310,7 @@ mod tests {
     #[test]
     fn quoting_survives_a_shell() {
         let nasty = "a'b $(x) \"c\" \\ ;&.mkv";
-        let out = Command::new("bash").args(["-c", &format!("printf %s {}", quote(nasty))]).output().unwrap();
+        let out = shell(&format!("printf %s {}", quote(nasty))).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), nasty);
         assert_eq!(last("frame=1\nfps=2\nframe=30\nfps= 12.5\n", "fps="), 12.5);
     }

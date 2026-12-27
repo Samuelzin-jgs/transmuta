@@ -3,14 +3,18 @@
 Transmuta is a window and an engine on top of the work of these people. Thank you all.
 
 - **Hybrid**, by Selur: the layout of the window comes from it, and so does the set of plugins, which he collected and built.
-- **FFmpeg**: reads, encodes and writes the videos. Not in the package, it is the one of your system. https://ffmpeg.org
+- **FFmpeg** (GPL-3.0): reads, encodes and writes the videos. https://ffmpeg.org. Built by [BtbN](https://github.com/BtbN/FFmpeg-Builds) (Linux, Windows) and [Martin Riedl](https://ffmpeg.martin-riedl.de) (macOS), where the source and build scripts are.
+- **VapourSynth** and its plugins: every filter. The table below names the people behind each.
+- **BusyBox** (GPL-2.0), only on Windows, built by [Ron Yorston](https://frippery.org/busybox/).
+- **vhs-decode** and **tbc-video-export**, by oyvindln, harrypm, JuniorIsAJitterbug and others: the 4fsc sizes and pixel shapes.
 - **Python** (PSF-2.0): https://python.org
+- **python-build-standalone**, by Astral: the Python in the package. https://github.com/astral-sh/python-build-standalone
 - **egui**, by Emil Ernerfeldt, and the other Rust libraries listed in `Cargo.toml`.
 
 ## Plugins and libraries in the package
 
-The licence texts that came with each are in `runtime/lib/python3.14/site-packages/*.dist-info`.
-The source code is at the address given.
+The licence texts that came with each are in the `*.dist-info` folders of `runtime`. A few do not exist for every system; `runtime/missing.txt` names them.
+The source code is at the address given; `plugins.txt` has the exact version or commit of each.
 
 | Name | Version | Authors | Licence | Address |
 |---|---|---|---|---|
@@ -30,7 +34,7 @@ The source code is at the address given.
 | bm3d | 12.0 | HomeOfVapourSynthEvolution | MIT | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D |
 | bm3dvk | 1.0.0 | myrsloik | GPL-3.0-or-later | https://github.com/myrsloik/Vapoursynth-BM3Dvk |
 | bm3dvk2 | 3.0 | HolyWu | GPL-3.0-or-later | https://github.com/HolyWu/VapourSynth-bm3dvk2 |
-| bore |  | OpusGang | GPL-3.0 | https://github.com/OpusGang/bore |
+| bore | 1.0.1 | noizuy, OpusGang | GPL-3.0 | https://github.com/OpusGang/bore |
 | bwdif | 5.1 | HomeOfVapourSynthEvolution | LGPL-3.0-or-later | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Bwdif |
 | cas | 3.0 | HolyWu | MIT | https://github.com/HolyWu/VapourSynth-CAS |
 | cdef | 1.0.0.post1 | Akatsumekusa | MIT License | https://github.com/Akatmks/vapoursynth-cdef |
@@ -58,7 +62,6 @@ The source code is at the address given.
 | eedi3 | 10.0 | HomeOfVapourSynthEvolution | GPL-2.0-or-later | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3 |
 | eedi3vk2 | 1.0 | HolyWu | GPL-3.0-or-later | https://github.com/HolyWu/VapourSynth-eedi3vk2 |
 | exblend | 2.1.1 | Selur, StainlessS | GPL-2.0-or-later | https://github.com/Selur/ExBlend |
-| faveworm |  | dfl | WTFPL | https://github.com/dfl/faveworm |
 | feel | 1.4.0 | TheFeelTrain | MIT | https://github.com/TheFeelTrain/vapoursynth-feel |
 | ffms2 | 5.4.0 | Derek Buitenhuis, FFMS | MIT | https://github.com/FFMS/ffms2/ |
 | fillborders | 5.0 | Fredrik Mellbin, dubhatervapoursynth | WTFPL | https://github.com/dubhatervapoursynth/vapoursynth-fillborders |
@@ -75,8 +78,6 @@ The source code is at the address given.
 | knlmeansvk | 2.0 | Edoardo Brunetti | GPL-3.0-or-later | https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-knlmeansvk |
 | lghost | 1.1.1 | HolyWu | GPL-3.0 | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-LGhost |
 | lsmas | 1310.0.0.0 | HomeOfAviSynthPlusEvolution | ISC AND LGPL-2.1-or-later | https://github.com/HomeOfAviSynthPlusEvolution/L-SMASH-Works |
-| markdown-it-py | 4.3.0 | Chris Sewell | MIT License | https://github.com/executablebooks/markdown-it-py |
-| mdurl | 0.1.2 | Taneli Hukkinen | MIT License | https://github.com/executablebooks/mdurl |
 | mvtools | 29 | dubhatervapoursynth | GPL-2.0 | https://github.com/dubhatervapoursynth/vapoursynth-mvtools |
 | mvutensils | 10 | myrsloik | GPL-2.0 | https://github.com/myrsloik/mvutensils |
 | mvutensilsvk | 1 | myrsloik | GPL-2.0 | https://github.com/myrsloik/mvutensilsvk |
@@ -99,7 +100,7 @@ The source code is at the address given.
 | remapframes | 1.1.1 | Irrational Encoding Wizardry, Selur (this version) | BSD 2-Clause License | https://github.com/Selur/Vapoursynth-RemapFrames |
 | RemoveDirt |  | pinterf | GPL-2.0 | https://github.com/pinterf/RemoveDirt |
 | resize2 | 0.5.1 | Jaded-Encoding-Thaumaturgy | LGPL-2.1 | https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2 |
-| Retinex |  | mawen1250 | GPL-3.0 | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex |
+| retinex | 5.4.0 | mawen1250, Selur (this version) | GPL-3.0 | https://github.com/Selur/VapourSynth-Retinex-api4 |
 | rich | 15.0.0 | Will McGugan | MIT | https://rich.readthedocs.io/en/latest/ |
 | sangnom | 45.0 | Fredrik Mellbin, dubhatervapoursynth | GPL-2.0 | https://github.com/dubhatervapoursynth/vapoursynth-sangnom |
 | scenechange | 0.5.1 | Andrew Udvare, Tatsh | LGPL-2.1-or-later | https://github.com/Tatsh/scenechange |

@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 mod engine;
 mod model;
 mod native;
@@ -41,6 +43,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([900.0, 560.0]),
         // The window library takes dropped files only through X11, which a Wayland desktop offers too.
         // shortcut: X11 for everybody, back to Wayland when winit 0.31 (it has drag and drop there) is in eframe.
+        #[cfg(target_os = "linux")]
         event_loop_builder: std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()).then(|| {
             Box::new(|b: &mut _| _ = winit::platform::x11::EventLoopBuilderExtX11::with_x11(b)) as eframe::EventLoopBuilderHook
         }),
@@ -113,7 +116,7 @@ impl App {
         let (msg_tx, rx) = channel();
         let out = Out { tx: msg_tx, ctx: cc.egui_ctx.clone() };
         let worker_out = out.clone();
-        let native = !engine::original_flag().exists();
+        let native = !cfg!(target_os = "linux") || !engine::original_flag().exists();
         let run = if native { native::run } else { engine::run };
         std::thread::spawn(move || run(worker_rx, worker_out));
         if let Some(f) = file {
@@ -646,7 +649,7 @@ impl App {
                 }
                 ui.separator();
                 let other = if self.native { "Use the original engine (Hybrid)" } else { "Use Transmuta's own engine" };
-                if ui.button(other).clicked() {
+                if cfg!(target_os = "linux") && ui.button(other).clicked() {
                     let flag = engine::original_flag();
                     let done = if self.native {
                         std::fs::create_dir_all(flag.parent().unwrap()).and_then(|_| std::fs::write(&flag, ""))

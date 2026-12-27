@@ -1,8 +1,7 @@
 //! Error reports, one text file each, for the "Errors" tab. Files, because a job may fail without the window.
-use crate::queue::data_dir;
+use crate::queue::{data_dir, shell};
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const KEEP: usize = 100;
@@ -27,7 +26,7 @@ fn files() -> Vec<PathBuf> {
 
 /// Writes a report. `text` is the cause, then an empty line, then everything else that is known.
 pub fn save(doing: &str, text: &str) {
-    let now = Command::new("date").arg("+%Y-%m-%d %H:%M:%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let now = shell("date '+%Y-%m-%d %H:%M:%S'").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let (cause, detail) = text.split_once("\n\n").unwrap_or((text, ""));
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let memory: Vec<&str> = memory.lines().filter(|l| ["MemTotal", "MemAvailable", "SwapFree"].iter().any(|k| l.starts_with(k))).collect();
@@ -58,9 +57,12 @@ pub fn clear() {
 
 /// What an exit code of a shell command means.
 pub fn exit_text(status: std::process::ExitStatus) -> String {
-    use std::os::unix::process::ExitStatusExt;
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal = None;
     // A shell reports a signal as 128 + its number, but FFmpeg uses codes of its own in that range.
-    let signal = status.signal().or(status.code().map(|c| c - 128).filter(|s| [6, 9, 11, 15].contains(s)));
+    let signal = signal.or(status.code().map(|c| c - 128).filter(|s| [6, 9, 11, 15].contains(s)));
     match signal {
         // systemd ends the rest of the conversion with 15 after the kernel has killed one program with 9.
         Some(s @ (9 | 15)) => format!("ended by the system (signal {s}). Almost always out of memory: the limit is in Jobs."),
@@ -76,7 +78,7 @@ pub fn exit_text(status: std::process::ExitStatus) -> String {
 pub fn cause(log: &str) -> String {
     let marked = |l: &&str| l.contains("[error]") || l.contains("[fatal]");
     let other = |l: &&str| !l.contains("[info]") && !l.contains("[warning]") && ["rror", "ailed", "not found"].iter().any(|b| l.contains(b));
-    // vspipe comes first in the pipe: if it failed, FFmpeg only complains about missing input.
+    // VapourSynth comes first in the pipe: if it failed, FFmpeg only complains about missing input.
     let mut lines: Vec<&str> = log.lines().filter(|l| !l.contains("[error]") && !l.contains("[fatal]")).filter(other).take(2).collect();
     if lines.is_empty() {
         let all: Vec<&str> = log.lines().collect();
@@ -107,9 +109,9 @@ mod tests {
         assert!(cause(nvenc).contains("YUV422P"));
         let script = "Script evaluation failed:\nRuntimeError: QTGMC: bad\n[in#0] [error] Header too large.";
         assert_eq!(cause(script), "Script evaluation failed:\nRuntimeError: QTGMC: bad");
-        let s = std::process::Command::new("bash").args(["-c", "exit 137"]).status().unwrap();
+        let s = shell("exit 137").status().unwrap();
         assert!(exit_text(s).contains("out of memory"));
-        let s = std::process::Command::new("bash").args(["-c", "exit 187"]).status().unwrap();
+        let s = shell("exit 187").status().unwrap();
         assert_eq!(exit_text(s), "exit code 187.");
     }
 }

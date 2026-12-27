@@ -1,0 +1,116 @@
+# What pacote.py puts into the runtime, one per line:
+#   name==version                a package of PyPI
+#   wheel owner/repo@tag         a wheel of a GitHub release, or built from that tag where there is none for the system
+#   archive owner/repo@tag       the plugin itself in an archive of a release, or built like the next
+#   source owner/repo@commit     built with meson or cmake
+jetpytools==3.2.0
+numpy==2.5.5
+nvidia-cuda-nvrtc==13.5.37
+open-svpflow==0.1.3
+psutil==7.2.2
+Pygments==2.21.0
+rich==15.0.0
+typing_extensions==4.16.0
+VapourSynth==82
+vapoursynth-adaptivegrain==0.5.0
+vapoursynth-akarin==1.5.0
+vapoursynth-atools==0.1.1
+vapoursynth-awarp==3.1
+vapoursynth-bestsource==23
+vapoursynth-bifrost==4.0
+vapoursynth-bm3d==12.0
+vapoursynth-bm3dvk==1.0.0
+vapoursynth-bm3dvk2==3.0
+vapoursynth-bwdif==5.1
+vapoursynth-cas==3.0
+vapoursynth-cdef==1.0.0.post1
+vapoursynth-composite==3
+vapoursynth-cranexpr==0.14.0
+vapoursynth-d2vsource==1.4
+vapoursynth-dctfilter==3.2
+vapoursynth-deblock==9.0
+vapoursynth-decross==3
+vapoursynth-dedot==4.0
+vapoursynth-descale==12
+vapoursynth-descratch==4.0
+vapoursynth-dfttest2_cpu==11.2.0
+vapoursynth-dotkill==4.0
+vapoursynth-edgefixer==3.0
+vapoursynth-edgemasks==5.0
+vapoursynth-eedi3==10.0
+vapoursynth-eedi3vk2==1.0
+vapoursynth-feel==1.4.0
+vapoursynth-ffms2==5.4.0
+vapoursynth-fillborders==5.0
+vapoursynth-hysteresis==1.5.0
+vapoursynth-interlace==4
+vapoursynth-iscombed==2.1
+vapoursynth-knlmeanscl==1.3
+vapoursynth-knlmeansvk==2.0
+vapoursynth-lsmas==1310.0.0.0
+vapoursynth-mvtools==29
+vapoursynth-mvutensils==10
+vapoursynth-mvutensilsvk==1
+vapoursynth-nlm-ispc==4.1
+vapoursynth-nnedi3vk==1.0
+vapoursynth-oxidctf==0.1.0
+vapoursynth-readmpls==7.0
+vapoursynth-resize2==0.5.1
+vapoursynth-sangnom==45.0
+vapoursynth-scenechange==0.5.1
+vapoursynth-scxvid==3.0
+vapoursynth-sneedif==4.3
+vapoursynth-subtext==7.0
+vapoursynth-timecube==5.0
+vapoursynth-tivtc==4
+vapoursynth-vivtc==2.0
+vapoursynth-vszip==24.0.0
+vapoursynth-vszipcl==1.2.0
+vapoursynth-vszipcu==1.2.0
+vapoursynth-zit==1.5.0
+vapoursynth-znedi3==3.3
+vapoursynth-zsmooth==0.20.1
+vs-placebo==2.0.5
+vsavd==0.6.1
+vsnoise==1.3
+vapoursynth-bore==1.0.1
+git+https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack@4b341e9854b51c1173bb9611e9749c7494f20dfb
+wheel Selur/assrender@v0.39.2
+wheel Selur/AutoLevels@v1.1.0
+wheel Selur/vapoursynth-awarpsharp2@v4.3.1
+wheel Selur/aWarpSharpMT@v3.2.0
+wheel Selur/VapourSynth-DeblockPP7@v5.1.1
+wheel Selur/Deen@v1.0.1
+wheel Selur/Deflicker@v0.7.0
+wheel Selur/DeFreqPlus@v1.0.0
+wheel Selur/despot@v3.7.0
+wheel Selur/VapourSynth-dpid@v8.1.1
+wheel Selur/Dust@v1.0.0
+wheel Selur/VapourSynth-EEDI2@v9.0.2
+wheel Selur/ExBlend@v2.1.1
+wheel Jaded-Encoding-Thaumaturgy/vs-wheels@vapoursynth-fmtconv-v31.1
+wheel Selur/vapoursynth-frfun7@v1.1
+wheel Selur/Fix-Telecined-Fades@v6.1.1
+wheel Asd-g/AviSynthPlus-grayworld@1.0.4
+wheel Selur/vapoursynth-hqdn3d@v1.1.2
+wheel Selur/VapourSynth-LGhost@v1.1.1
+wheel Selur/MiniDeenNeo@v1.2.1
+wheel Selur/neo_Vague_Denoiser@v1.0.2
+wheel Selur/VapourSynth-RealCUGAN-ncnn-Vulkan@v1.1.2
+wheel Selur/VapourSynth-RealSR-ncnn-Vulkan@v1.1.2
+wheel Selur/ReduceFlicker@v1.0.3
+wheel Selur/Vapoursynth-RemapFrames@v1.1.1
+wheel Selur/vapoursynth-smoothuv@v1.1.1
+wheel Selur/VapourSynth-SRMD-ncnn-Vulkan@v1.1.1
+wheel Selur/vcm@v1.0.2
+wheel Selur/Vapoursynth-VFRToCFR@v1.1.0
+wheel Asd-g/vinverse@0.9.6
+wheel Selur/VapourSynth-Retinex-api4@v5.4.0
+archive HomeOfAviSynthPlusEvolution/neo-fft@0.9.0
+archive HomeOfAviSynthPlusEvolution/neo-smo@0.9.3
+archive AmusementClub/vapoursynth-tcannyx@r2
+source HomeOfVapourSynthEvolution/VapourSynth-AddGrain@01d8bf41a6
+source HomeOfVapourSynthEvolution/VapourSynth-TCanny@14ac2ceeb5
+source pinterf/AvsInpaint@d7d0024c56
+source pinterf/RemoveDirt@91faf7aa3a
+source TianZerL/Anime4KCPP@v3.1.0

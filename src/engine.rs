@@ -4,8 +4,8 @@ use eframe::egui::{ColorImage, Context};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::process::CommandExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::{fs::{DirBuilderExt, MetadataExt}, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender};
@@ -138,6 +138,7 @@ impl Client {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn base_dir() -> Res<PathBuf> {
     let me = fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid();
     let dir = std::env::temp_dir().join(format!("transmuta-{me}"));
@@ -154,6 +155,7 @@ fn base_dir() -> Res<PathBuf> {
     Ok(dir)
 }
 
+#[cfg(target_os = "linux")]
 fn find_appimage() -> Res<PathBuf> {
     if let Some(p) = std::env::var_os("HYBRID_APPIMAGE") {
         return Ok(p.into());
@@ -171,6 +173,7 @@ fn find_appimage() -> Res<PathBuf> {
         })
 }
 
+#[cfg(target_os = "linux")]
 fn hybrid_running() -> bool {
     fs::read_dir("/proc")
         .into_iter()
@@ -179,7 +182,13 @@ fn hybrid_running() -> bool {
         .any(|e| fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "Hybrid"))
 }
 
+#[cfg(not(target_os = "linux"))]
+fn connect() -> Res<Client> {
+    Err("The original engine is only for Linux".into())
+}
+
 /// Attaches to an engine left running by an earlier window, or starts one.
+#[cfg(target_os = "linux")]
 fn connect() -> Res<Client> {
     let dir = base_dir()?;
     let file = dir.join("hybrid-clinput.json");
