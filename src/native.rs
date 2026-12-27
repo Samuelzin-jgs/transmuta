@@ -170,8 +170,11 @@ struct Track {
 #[derive(Clone, Debug, PartialEq)]
 struct Video {
     index: u64,
+    /// Always even; see `odd`.
     width: i64,
     height: i64,
+    /// The file has one column or row more, as full PAL frames of 1135 samples. Halved colour cannot be worked on like that, so it is dropped.
+    odd: bool,
     par: (i64, i64),
     fps: (i64, i64),
     vfr: bool,
@@ -260,10 +263,12 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
     };
     let color = ["color_range", "color_space", "color_primaries", "color_transfer"].map(|k| text(&s[k])).map(|c| if c == "unknown" { String::new() } else { c });
     let par = pair(&s["sample_aspect_ratio"], ':');
+    let size = (s["width"].as_i64().unwrap_or(0), s["height"].as_i64().unwrap_or(0));
     let video = Video {
         index: s["index"].as_u64().unwrap_or(0),
-        width: s["width"].as_i64().unwrap_or(0),
-        height: s["height"].as_i64().unwrap_or(0),
+        width: size.0 & !1,
+        height: size.1 & !1,
+        odd: (size.0 | size.1) & 1 == 1,
         par: if par.0 > 0 && par.1 > 0 { par } else { (1, 1) },
         fps,
         vfr: rate(real) > 0.0 && (rate(real) / rate(fps) - 1.0).abs() > 0.001,
@@ -278,7 +283,7 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
     let info = Source {
         video: vec![
             ("Format".into(), text(&s["codec_name"])),
-            ("Resolution".into(), format!("{} × {}", video.width, video.height)),
+            ("Resolution".into(), format!("{} × {}", size.0, size.1)),
             ("PAR".into(), format!("{}:{}", video.par.0, video.par.1)),
             ("Frame rate".into(), format!("{:.3}{}", rate(fps), if video.vfr { " (variable)" } else { "" })),
             ("Scan".into(), video.scan.into()),
@@ -288,7 +293,7 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
         audio: audio.iter().map(|a| a.about.clone()).collect(),
         frames: video.frames as u32,
         fps: rate(fps),
-        size: (video.width, video.height),
+        size,
     };
     Ok(Media {
         path: path.into(),
@@ -833,7 +838,7 @@ impl Native {
         p.at(&["Config"], "Processing");
         p.flag("gpu", "QTGMC on the graphics card", true, "Uses the GPU for motion search and interpolation. Turn it off if it fails.");
         p.flag("autoDeinterlace", "Enable QTGMC for interlaced video", true, "");
-        p.list("reader", "Video reader", &["auto", "L-SMASH", "BestSource", "FFMS2"], "auto", "auto: L-SMASH, or BestSource for a variable frame rate.\nBestSource is the most exact and the slowest to open.");
+        p.list("reader", "Video reader", &["auto", "L-SMASH", "BestSource", "FFMS2"], "auto", "auto: L-SMASH, or BestSource for a variable frame rate. An odd width or height always uses BestSource.\nBestSource is the most exact and the slowest to open.");
         self.insert(CONFIG, p.done());
 
         let mut p = Page::default();
@@ -1216,6 +1221,8 @@ impl Native {
         };
         let _ = writeln!(s, "motor.MATRIX = {matrix}");
         let reader = match self.get(CONFIG, "reader") {
+            // The others stop at such a size.
+            _ if v.odd => "BestSource",
             "auto" if v.vfr => "BestSource",
             "auto" => "L-SMASH",
             r => r,
@@ -1227,6 +1234,10 @@ impl Native {
             "FFMS2" => writeln!(s, "clip = core.ffms2.Source({file}, track={}, cachefile={index} + '.ffindex')", v.index),
             _ => writeln!(s, "clip = core.lsmas.LWLibavSource({file}, stream_index={}, cachefile={index} + '.lwi')", v.index),
         };
+        if v.odd {
+            needed = true;
+            s += "clip = core.std.Crop(clip, right=clip.width % 2, bottom=clip.height % 2)\n";
+        }
         let scan = if get("scan") == "auto" { v.scan } else { get("scan") };
         let field = ["progressive", "bff", "tff"].iter().position(|s| *s == scan).unwrap_or(0);
         let _ = writeln!(s, "clip = core.std.SetFrameProps(clip, _FieldBased={field}, _Matrix={matrix})");
@@ -1783,6 +1794,33 @@ mod tests {
     /// Needs FFmpeg and the runtime: `cargo test -- --ignored`. Uses the queue and settings under $HOME.
     #[test]
     #[ignore]
+    fn odd_frames_open() {
+        let dir = std::env::temp_dir().join("transmuta-impar");
+        fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut n = Native::new(Out { tx, ctx: Default::default() }).unwrap();
+        for (name, height, colour) in [("a.mkv", 626, "yuv422p10le"), ("b.mkv", 625, "yuv444p10le")] {
+            let made = Command::new("ffmpeg")
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("testsrc2=s=1200x{height}:r=25:d=1,format=yuv444p10le,crop=1135:{height}:0:0:exact=1,format={colour},setsar=259/311:max=1000,setfield=tff"))
+                .args(["-c:v", "ffv1"])
+                .arg(dir.join(name))
+                .status();
+            assert!(made.unwrap().success());
+            n.load(&dir.join(name), 0).unwrap();
+            for (w, h, size) in [("", "", [1134, height / 2 * 2]), ("1632", "1080", [1632, 1080])] {
+                n.set(FILTER, "resizeWidth", w).unwrap();
+                n.set(FILTER, "resizeHeight", h).unwrap();
+                n.preview(10, 1, 0).unwrap();
+                let (before, after) = rx.try_iter().find_map(|m| if let Msg::Preview { before, after, .. } = m { Some((before, after)) } else { None }).unwrap();
+                assert_eq!((before.resolution(), after.resolution()), ([1134, height / 2 * 2], size));
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs FFmpeg and the runtime"]
     fn converts_real_files() {
         let dir = std::env::temp_dir().join("transmuta-teste");
         let _ = fs::remove_dir_all(&dir);
