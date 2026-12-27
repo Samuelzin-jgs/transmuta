@@ -271,7 +271,7 @@ impl App {
             f.value = value.clone();
         }
         self.send(Cmd::Set { model: model.into(), field: field.into(), value });
-        if matches!(field, "inputParW" | "inputParH" | "outputPar" | "squarePixels" | "vsUseQTGMC" | "vsQTGMC:fps" | "vsQTGMC:preset") {
+        if matches!(field, "inputParW" | "inputParH" | "outputPar" | "squarePixels" | "vsUseQTGMC" | "vsQTGMC:fps" | "vsQTGMC:preset" | "vsUseYCDelay") || field.starts_with("vsYCDelay:") {
             self.preview.refresh();
         }
     }
@@ -1443,6 +1443,8 @@ mod tests {
     #[test]
     fn numbers_and_search_words() {
         assert_eq!([number(0.5, 2), number(3.0, 1), number(100.0, 0), number(0.0, 2)], ["0.5", "3", "100", "0"]);
+        let step = |step| Field { step, ..parse_fields(&serde_json::json!({"values": {"a": {}}}), &HashMap::new(), &HashMap::new()).remove(0) }.decimals();
+        assert_eq!([1.0, 0.1, 0.25, 0.01].map(step), [0, 1, 2, 2]);
         assert!(matches("NNEDI3 field interpolation", "field nned") && matches("x", " ") && !matches("NNEDI3", "nnedi x"));
     }
 }

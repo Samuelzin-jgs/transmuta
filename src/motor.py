@@ -37,6 +37,7 @@ ORDER = {"Deinterlacing": 10, "Blocks and artefacts": 20, "Noise": 30, "Halos": 
 
 # Names that say what the filter does, where the plugin's own name does not.
 TITLES = dict(line.split(": ", 1) for line in """
+YCDelay: Y/C delay (chroma shift)
 QTGMC: QTGMC deinterlacer
 vsdeinterlace.deblend: Deblend
 vsdeinterlace.sivtc: Simple inverse telecine (SIVTC)
@@ -490,6 +491,10 @@ def describe():
         params += python_params(getattr(QTempGaussMC, s), s + "__")
     by_preset = {n for p in PRESETS for n in preset_args(p)}
     out.append({"key": "QTGMC", "tab": "Deinterlacing", "tip": inspect.cleandoc(QTempGaussMC.__doc__ or ""), "params": params})
+    out.append({"key": "YCDelay", "tab": "Colour", "tip": "Moves the colour against the picture, as needed for tapes whose colour comes late (chroma shift). The luma is not touched.", "params": [
+        {"name": n, "tip": f"In pixels of the picture, fractions too. Above 0 the colour goes {way}.", "default": "0", "type": "text", "values": [], "required": False, "range": [-16, 16, 0.25]}
+        for n, way in (("horizontal", "right, below 0 left"), ("vertical", "down, below 0 up"))
+    ] + [{"name": "move", "tip": "Which colour planes to move.", "default": "both", "type": "enum", "values": ["both", "U", "V"], "required": False}]})
     for module, tab in SETS.items():
         m = __import__(module)
         for name in sorted(getattr(m, "__all__", None) or dir(m)):
@@ -528,8 +533,8 @@ def describe():
         if re.search("field interpolation|deinterlacer", f["title"]):
             f["tab"] = "Deinterlacing"
         f["order"] = ORDER.get(f["tab"], 65)
-    # QTGMC stays first.
-    out[1:] = sorted(out[1:], key=lambda f: f["title"].lower())
+    # QTGMC and the Y/C delay stay first in their tabs.
+    out[2:] = sorted(out[2:], key=lambda f: f["title"].lower())
     return out
 
 
@@ -728,6 +733,13 @@ def qtgmc(clip, gpu=False, fps="normal", preset="Slow", **args):
     return qtgmc_on_gpu(clip, args, fps) if gpu else run_qtgmc(clip, args, fps)
 
 
+def yc_delay(clip, horizontal=0, vertical=0, move="both"):
+    if clip.format.color_family != vs.YUV:
+        raise ValueError("needs YUV")
+    moved = core.resize.Spline36(clip, src_left=-horizontal, src_top=-vertical)
+    return core.std.ShufflePlanes([clip, clip if move == "V" else moved, clip if move == "U" else moved], [0, 1, 2], vs.YUV)
+
+
 def enums(func, args):
     """Names of enum members become members."""
     for p in params_of(inspect.unwrap(func)):
@@ -748,6 +760,8 @@ def call(key, clip, args, gpu):
             enums(getattr(QTempGaussMC, stage), part)
             args.update({f"{stage}__{n}": v for n, v in part.items()})
         return qtgmc(clip, gpu, **args)
+    if key == "YCDelay":
+        return yc_delay(clip, **args)
     space, name = key.split(".")
     if space in SETS:
         f = getattr(__import__(space), name)

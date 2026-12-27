@@ -29,6 +29,19 @@ for f in motor.describe():
         except ValueError:
             default = low
         assert low <= default <= high and 0 < step <= high - low, (f["key"], p)
+left = core.std.BlankClip(format=vs.YUV420P8, width=160, height=64, length=1, color=(100, 128, 128))
+edge = core.std.StackHorizontal([left, core.std.BlankClip(left, color=(200, 60, 60))])
+flip = lambda c: core.std.Transpose(c)
+for tilt, name in ((lambda c: c, "horizontal"), (flip, "vertical")):
+    for by, move, want in (("4", "both", (160, 164, 164)), ("-4", "U", (160, 156, 160)), ("3", "V", (160, 160, 163))):
+        frame = tilt(motor.apply(tilt(edge), "YCDelay", {name: by, "move": move})).get_frame(0)
+        for p, x in enumerate(want):
+            row = [float(frame[p][10, i]) for i in range(frame[p].shape[1])]
+            half, step = (row[0] + row[-1]) / 2, frame.width // len(row)
+            i = next(i for i, v in enumerate(row) if (v > half) != (row[0] > half))
+            # Where the line between the middles of two pixels crosses the half.
+            at = (i - 1 + (row[i - 1] - half) / (row[i - 1] - row[i]) + 0.5) * step
+            assert abs(at - x) < 0.6, (name, by, move, p, at)
 titles = [f["title"].lower() for f in motor.describe()]
 assert len(titles) > 300 and len(set(titles)) == len(titles)
 fields = core.std.SetFieldBased(core.std.BlankClip(format=vs.YUV420P8, width=128, height=96, length=4, color=(90, 128, 128)), 2)

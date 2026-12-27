@@ -56,7 +56,7 @@ impl Field {
 
     /// Digits after the point that its steps need.
     pub fn decimals(&self) -> usize {
-        if self.kind == Kind::Int { 0 } else { (0..6).find(|d| self.step * 10f64.powi(*d) >= 0.999).unwrap_or(6) as usize }
+        if self.kind == Kind::Int { 0 } else { (0..6).find(|d| { let n = self.step * 10f64.powi(*d); (n - n.round()).abs() < 1e-6 && n > 0.5 }).unwrap_or(6) as usize }
     }
 
     pub fn shown(&self) -> bool {

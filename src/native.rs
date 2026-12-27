@@ -1161,7 +1161,7 @@ impl Native {
             return Some((p.fps, true));
         }
         let double = self.on(FILTER, "vsUseQTGMC") && self.get(FILTER, "vsQTGMC:fps") == "double";
-        let others = self.models[FILTER].iter().any(|f| f.name.starts_with("vsUse") && f.name != "vsUseQTGMC" && f.value == "true");
+        let others = self.models[FILTER].iter().any(|f| f.name.starts_with("vsUse") && !matches!(f.name.as_str(), "vsUseQTGMC" | "vsUseYCDelay") && f.value == "true");
         Some((source * if double { 2.0 } else { 1.0 }, !others))
     }
 
