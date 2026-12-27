@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Interlaced lines that become a solid picture. -->
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="78" y1="40" x2="212" y2="190"><stop offset="0" stop-color="#ffb866"/><stop offset="1" stop-color="#e2711d"/></linearGradient>
+    <clipPath id="play"><path d="M70 50Q70 36 82 43L213 118Q227 128 213 138L82 213Q70 220 70 206Z"/></clipPath>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#1f1f1f"/>
+  <path clip-path="url(#play)" fill="url(#g)" d="M135 30h95v196h-95zM60 56h76v11h-76zM60 78h76v11h-76zM60 100h76v11h-76zM60 122h76v11h-76zM60 144h76v11h-76zM60 166h76v11h-76zM60 188h76v11h-76z"/>
+</svg>

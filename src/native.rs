@@ -1,0 +1,1642 @@
+//! Our own engine: builds the settings from what FFmpeg and VapourSynth say about themselves,
+//! turns them into a script and commands, and hands those to the queue.
+use crate::engine::{Cmd, Msg, Out, Res};
+use crate::model::*;
+use crate::problems;
+use crate::queue::{self, Step, boxed, data_dir, quote};
+use eframe::egui::ColorImage;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::Receiver;
+
+const MAIN: &str = "MainTabModel";
+const FILTER: &str = "FilteringModel";
+const AUDIO: &str = "AudioModel";
+const SUBS: &str = "SubtitleModel";
+const CHAPTERS: &str = "ChapterModel";
+const TAGS: &str = "TagModel";
+const CONFIG: &str = "GlobalDataModel";
+const JOBS: &str = "JobManagerModel";
+
+/// Name in the window, encoder in FFmpeg.
+const CODECS: [(&str, &str); 19] = [
+    ("x264", "libx264"),
+    ("x265", "libx265"),
+    ("SVT-AV1", "libsvtav1"),
+    ("aomenc", "libaom-av1"),
+    ("rav1e", "librav1e"),
+    ("VPX", "libvpx-vp9"),
+    ("VVenC", "libvvenc"),
+    ("kvazaar", "libkvazaar"),
+    ("Xvid", "libxvid"),
+    ("NVEnc H.264", "h264_nvenc"),
+    ("NVEnc H.265", "hevc_nvenc"),
+    ("NVEnc AV1", "av1_nvenc"),
+    ("ProRes", "prores_ks"),
+    ("FFV1", "ffv1"),
+    ("UT Video", "utvideo"),
+    ("FFvHuff", "ffvhuff"),
+    ("DNxHD", "dnxhd"),
+    ("Cineform HD", "cfhd"),
+    ("PNG", "png"),
+];
+const TWO_PASS: [&str; 5] = ["libx264", "libx265", "libvpx-vp9", "libaom-av1", "libxvid"];
+const AUDIO_CODECS: [&str; 13] = [
+    "copy", "aac", "libfdk_aac", "libopus", "libmp3lame", "ac3", "eac3", "flac", "alac", "libvorbis", "pcm_s16le", "pcm_s24le", "dca",
+];
+
+/// One option of `ffmpeg -h encoder=…`.
+#[derive(Debug, PartialEq, Clone)]
+struct Opt {
+    name: String,
+    kind: String,
+    tip: String,
+    min: f64,
+    max: f64,
+    default: String,
+    values: Vec<String>,
+}
+
+fn parse_help(help: &str) -> (Vec<Opt>, Vec<String>) {
+    let mut opts: Vec<Opt> = vec![];
+    let mut pix = vec![];
+    for line in help.lines() {
+        if let Some(p) = line.trim().strip_prefix("Supported pixel formats:") {
+            pix = p.split_whitespace().map(Into::into).collect();
+        } else if let Some(rest) = line.strip_prefix("  -") {
+            let mut words = rest.splitn(2, ' ');
+            let name = words.next().unwrap_or("").to_string();
+            let rest = words.next().unwrap_or("").trim_start();
+            let Some((kind, rest)) = rest.strip_prefix('<').and_then(|r| r.split_once('>')) else { continue };
+            let tip = rest.trim_start().split_once(' ').map_or("", |r| r.1).trim().to_string();
+            let default = tip.rsplit_once("(default ").map_or("", |d| d.1.trim_end_matches(')').trim_matches('"')).to_string();
+            let limit = |s: &str, or: f64| s.trim().parse().unwrap_or(or);
+            let range = tip.rsplit_once("(from ").and_then(|r| r.1.split_once(')')).and_then(|r| r.0.split_once(" to "));
+            let (min, max) = range.map_or((f64::MIN, f64::MAX), |(a, b)| (limit(a, f64::MIN), limit(b, f64::MAX)));
+            if !matches!(name.as_str(), "passlogfile" | "x265-stats" | "stats") && !opts.iter().any(|o| o.name == name) {
+                opts.push(Opt { name, kind: kind.into(), tip, min, max, default, values: vec![] });
+            }
+        } else if let (Some(value), Some(o)) = (line.strip_prefix("     ").and_then(|l| l.split_whitespace().next()), opts.last_mut())
+            && line.contains("E..")
+        {
+            o.values.push(value.into());
+        }
+    }
+    (opts, pix)
+}
+
+/// Collects fields in reading order, one per line.
+#[derive(Default)]
+struct Page {
+    fields: Vec<Field>,
+    tab: Vec<String>,
+    group: String,
+}
+
+impl Page {
+    fn at(&mut self, tab: &[&str], group: &str) -> &mut Self {
+        self.tab = tab.iter().map(|t| t.to_string()).collect();
+        self.group = group.into();
+        self
+    }
+    fn add(&mut self, kind: Kind, name: &str, label: &str, value: &str, tip: &str) -> &mut Field {
+        let order = self.fields.len();
+        self.fields.push(Field {
+            name: name.into(),
+            label: label.into(),
+            tip: tip.into(),
+            tab: self.tab.clone(),
+            kind,
+            value: value.into(),
+            enabled: true,
+            min: f64::MIN,
+            max: f64::MAX,
+            step: 1.0,
+            elements: vec![],
+            named: true,
+            pos: Some(Pos::new(order, &self.group)),
+        });
+        self.fields.last_mut().unwrap()
+    }
+    fn text(&mut self, name: &str, label: &str, value: &str, tip: &str) {
+        self.add(Kind::Text, name, label, value, tip);
+    }
+    fn flag(&mut self, name: &str, label: &str, on: bool, tip: &str) {
+        self.add(Kind::Bool, name, label, &on.to_string(), tip);
+    }
+    fn number(&mut self, name: &str, label: &str, value: i64, range: (i64, i64), tip: &str) {
+        let f = self.add(Kind::Int, name, label, &value.to_string(), tip);
+        (f.min, f.max) = (range.0 as f64, range.1 as f64);
+    }
+    fn list<S: AsRef<str>>(&mut self, name: &str, label: &str, values: &[S], value: &str, tip: &str) {
+        self.add(Kind::List, name, label, value, tip).elements = values.iter().map(|v| v.as_ref().into()).collect();
+    }
+    fn done(mut self) -> Vec<Field> {
+        self.fields.sort_by(|a, b| a.name.cmp(&b.name));
+        self.fields
+    }
+}
+
+/// An audio or subtitle stream: of the source, or of a file added beside it.
+#[derive(Clone)]
+struct Track {
+    file: PathBuf,
+    external: bool,
+    index: u64,
+    codec: String,
+    lang: String,
+    title: String,
+    default: bool,
+    forced: bool,
+    about: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Video {
+    index: u64,
+    width: i64,
+    height: i64,
+    par: (i64, i64),
+    fps: (i64, i64),
+    vfr: bool,
+    frames: u64,
+    /// "progressivo", "tff" or "bff".
+    scan: &'static str,
+    /// More than 8 bits per colour.
+    deep: bool,
+    /// range, space, primaries, transfer; empty when unknown.
+    color: [String; 4],
+    /// Seconds from the start of the file to the first picture.
+    offset: f64,
+}
+
+#[derive(Clone)]
+struct Media {
+    path: PathBuf,
+    duration: f64,
+    video: Video,
+    videos: Vec<String>,
+    attachments: usize,
+    chapters: String,
+    audio: Vec<Track>,
+    subs: Vec<Track>,
+    info: Source,
+}
+
+fn pair(v: &Value, by: char) -> (i64, i64) {
+    let s = text(v);
+    let (a, b) = s.split_once(by).unwrap_or(("0", "0"));
+    (a.parse().unwrap_or(0), b.parse().unwrap_or(0))
+}
+
+fn probe(args: &[&str], path: &Path) -> Res<Value> {
+    let out = Command::new("ffprobe").args(["-v", "error", "-of", "json"]).args(args).arg("-i").arg(path).output();
+    let out = out.map_err(|e| format!("ffprobe: {e}"))?;
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    if v["streams"].is_array() || v["frames"].is_array() { Ok(v) } else { Err(format!("O FFmpeg não abriu {}: {}\n\nFFPROBE {}\n{}", path.display(), problems::cause_or_first(&String::from_utf8_lossy(&out.stderr)), args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
+}
+
+fn tracks(v: &Value, kind: &str, file: &Path, external: bool) -> Vec<Track> {
+    let tag = |s: &Value, k: &str| text(&s["tags"][k]);
+    let list = v["streams"].as_array().into_iter().flatten().filter(|s| s["codec_type"] == kind);
+    list.map(|s| {
+        let codec = text(&s["codec_name"]);
+        let mut about = codec.clone();
+        for extra in [text(&s["channel_layout"]), tag(s, "language"), tag(s, "title")] {
+            if !extra.is_empty() {
+                about += &format!(", {extra}");
+            }
+        }
+        Track {
+            file: file.into(),
+            external,
+            index: s["index"].as_u64().unwrap_or(0),
+            codec,
+            lang: tag(s, "language"),
+            title: tag(s, "title"),
+            default: s["disposition"]["default"] == 1,
+            forced: s["disposition"]["forced"] == 1,
+            about,
+        }
+    })
+    .collect()
+}
+
+fn read_media(path: &Path, wanted: usize) -> Res<Media> {
+    let v = probe(&["-show_format", "-show_streams", "-show_chapters"], path)?;
+    let streams: Vec<&Value> = v["streams"].as_array().into_iter().flatten().collect();
+    let is_video = |s: &&&Value| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1;
+    let videos: Vec<&Value> = streams.iter().filter(is_video).copied().collect();
+    let s = *videos.get(wanted).or(videos.first()).ok_or("O arquivo não tem vídeo")?;
+    let seconds = |v: &Value| text(v).parse::<f64>().unwrap_or(0.0);
+    let duration = seconds(&v["format"]["duration"]);
+    let (real, avg) = (pair(&s["r_frame_rate"], '/'), pair(&s["avg_frame_rate"], '/'));
+    let rate = |f: (i64, i64)| if f.1 > 0 { f.0 as f64 / f.1 as f64 } else { 0.0 };
+    let fps = if rate(avg) > 0.0 { avg } else { real };
+    // The flag of the container and the one of the picture may differ; the decoder follows the picture.
+    let index = text(&s["index"]);
+    let frames = probe(&["-select_streams", &index, "-read_intervals", "%+#3", "-show_entries", "frame=interlaced_frame,top_field_first"], path);
+    let frame = frames.map(|f| f["frames"].as_array().and_then(|f| f.last().cloned()).unwrap_or_default()).unwrap_or_default();
+    let scan = match (&frame["interlaced_frame"], &frame["top_field_first"]) {
+        (i, _) if i != 1 => "progressivo",
+        (_, t) if t == 1 => "tff",
+        _ => "bff",
+    };
+    let color = ["color_range", "color_space", "color_primaries", "color_transfer"].map(|k| text(&s[k])).map(|c| if c == "unknown" { String::new() } else { c });
+    let par = pair(&s["sample_aspect_ratio"], ':');
+    let video = Video {
+        index: s["index"].as_u64().unwrap_or(0),
+        width: s["width"].as_i64().unwrap_or(0),
+        height: s["height"].as_i64().unwrap_or(0),
+        par: if par.0 > 0 && par.1 > 0 { par } else { (1, 1) },
+        fps,
+        vfr: rate(real) > 0.0 && (rate(real) / rate(fps) - 1.0).abs() > 0.001,
+        frames: s["nb_frames"].as_str().and_then(|n| n.parse().ok()).unwrap_or((duration * rate(fps)).round() as u64),
+        scan,
+        deep: ["9", "10", "12", "14", "16", "f32"].iter().any(|b| text(&s["pix_fmt"]).trim_end_matches("le").trim_end_matches("be").ends_with(b)),
+        color,
+        offset: seconds(&s["start_time"]) - seconds(&v["format"]["start_time"]),
+    };
+    let chapters = v["chapters"].as_array().into_iter().flatten().map(|c| format!("{} {}", clock(seconds(&c["start_time"])), text(&c["tags"]["title"])));
+    let audio = tracks(&v, "audio", path, false);
+    let info = Source {
+        video: vec![
+            ("Formato".into(), text(&s["codec_name"])),
+            ("Resolução".into(), format!("{} × {}", video.width, video.height)),
+            ("PAR".into(), format!("{}:{}", video.par.0, video.par.1)),
+            ("Quadros/s".into(), format!("{:.3}{}", rate(fps), if video.vfr { " (variável)" } else { "" })),
+            ("Varredura".into(), video.scan.into()),
+            ("Cor".into(), text(&s["pix_fmt"])),
+            ("Duração".into(), clock(duration)),
+        ],
+        audio: audio.iter().map(|a| a.about.clone()).collect(),
+        frames: video.frames as u32,
+    };
+    Ok(Media {
+        path: path.into(),
+        duration,
+        videos: videos.iter().enumerate().map(|(i, s)| format!("{i}: {} {}x{}", text(&s["codec_name"]), s["width"], s["height"])).collect(),
+        video,
+        attachments: streams.iter().filter(|s| s["codec_type"] == "attachment").count(),
+        chapters: chapters.collect::<Vec<_>>().join("; "),
+        subs: tracks(&v, "subtitle", path, false),
+        audio,
+        info,
+    })
+}
+
+fn clock(s: f64) -> String {
+    let ms = (s * 1000.0).round() as u64;
+    format!("{}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+/// "1:02:03.5", "62:03" or "3723.5" in seconds.
+fn seconds(t: &str) -> Option<f64> {
+    t.split(':').try_fold(0.0, |sum, part| Some(sum * 60.0 + part.parse::<f64>().ok().filter(|p| *p >= 0.0)?))
+}
+
+/// FFmpeg's chapter file from "0:00 Intro; 5:00 Part 2".
+fn chapter_file(list: &str, duration: f64) -> Res<String> {
+    let mut marks = vec![];
+    for c in list.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+        let (at, name) = c.split_once(' ').unwrap_or((c, ""));
+        marks.push((seconds(at).ok_or(format!("Capítulo sem tempo válido: \"{c}\""))?, name));
+    }
+    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = String::from(";FFMETADATA1\n");
+    for (i, (at, name)) in marks.iter().enumerate() {
+        let end = marks.get(i + 1).map_or(duration.max(*at), |n| n.0);
+        let mut title = String::new();
+        for c in name.trim().chars() {
+            if "=;#\\".contains(c) {
+                title.push('\\');
+            }
+            title.push(c);
+        }
+        let _ = write!(out, "[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={title}\n", (at * 1000.0) as u64, (end * 1000.0) as u64);
+    }
+    Ok(out)
+}
+
+/// "0-99; 500-800" as frame numbers, both ends included.
+fn parse_cuts(s: &str) -> Res<Vec<(u64, u64)>> {
+    s.split(';')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (a, b) = p.split_once('-').ok_or(format!("Trecho inválido: \"{p}\". Use 0-99; 500-800"))?;
+            match (a.trim().parse(), b.trim().parse()) {
+                (Ok(a), Ok(b)) if a <= b => Ok((a, b)),
+                _ => Err(format!("Trecho inválido: \"{p}\". Use 0-99; 500-800")),
+            }
+        })
+        .collect()
+}
+
+/// Size and pixel shape after cropping and resizing. Without a new shape the picture keeps its proportions on screen.
+fn geometry(crop: (i64, i64), par: (i64, i64), width: Option<i64>, height: Option<i64>, square: bool) -> (i64, i64, (i64, i64)) {
+    let even = |n: f64| ((n / 2.0).round() as i64 * 2).max(2);
+    let ratio = crop.0 as f64 / crop.1 as f64 * if square { par.0 as f64 / par.1 as f64 } else { 1.0 };
+    let (w, h) = match (width, height) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (w, even(w as f64 / ratio)),
+        (None, Some(h)) => (even(h as f64 * ratio), h),
+        (None, None) if square => (even(crop.1 as f64 * ratio), crop.1),
+        (None, None) => crop,
+    };
+    if square || (w, h) == crop || width.is_none() || height.is_none() {
+        return (w, h, if square { (1, 1) } else { par });
+    }
+    (w, h, reduce(par.0 * crop.0 * h, par.1 * crop.1 * w))
+}
+
+fn reduce(n: i64, d: i64) -> (i64, i64) {
+    let (mut a, mut b) = (n, d);
+    while b > 0 {
+        (a, b) = (b, a % b);
+    }
+    (n / a.max(1), d / a.max(1))
+}
+
+fn py(s: &str) -> String {
+    // JSON strings are valid Python strings.
+    Value::from(s).to_string()
+}
+
+struct Native {
+    out: Out,
+    models: HashMap<String, Vec<Field>>,
+    /// What the tool itself uses when nothing is given, per "model/field".
+    defaults: HashMap<String, String>,
+    encoders: String,
+    codecs: Vec<(&'static str, &'static str)>,
+    media: Option<Media>,
+    extra_audio: Vec<Track>,
+    extra_subs: Vec<Track>,
+    saved: Value,
+}
+
+pub fn run(rx: Receiver<Cmd>, out: Out) {
+    let mut n = match Native::new(out.clone()) {
+        Ok(n) => n,
+        Err(e) => return out.send(Msg::Fatal(e)),
+    };
+    n.send_tabs();
+    for m in [MAIN, FILTER] {
+        n.send(m);
+    }
+    out.send(Msg::Ready { version: "motor próprio".into() });
+    let watcher = out.clone();
+    std::thread::spawn(move || queue::watch(watcher));
+    for cmd in rx {
+        let quit = matches!(cmd, Cmd::Quit { .. });
+        let label = match &cmd {
+            Cmd::Load(_) => Some("Analisando o arquivo…"),
+            Cmd::Preview { .. } => Some("Gerando a prévia…"),
+            Cmd::Add { .. } => Some("Conferindo os filtros…"),
+            Cmd::Set { field, .. } if field == "autoCrop" => Some("Procurando as bordas…"),
+            _ => None,
+        };
+        out.send(Msg::Busy(label.map(Into::into)));
+        let doing = match &cmd {
+            Cmd::Load(p) => format!("Abrir {}", p.display()),
+            Cmd::Set { model, field, value } => format!("Mudar {field} ({model}) para \"{value}\""),
+            Cmd::Preview { frame } => format!("Prévia do quadro {frame}"),
+            Cmd::Add { .. } => "Criar a conversão".into(),
+            Cmd::Job { action, .. } => format!("Fila: {action}"),
+            Cmd::Script => "Mostrar o script".into(),
+            _ => "Outra ação".into(),
+        };
+        if let Err(text) = n.handle(cmd) {
+            let file = n.media.as_ref().map(|m| format!("\n\nARQUIVO ABERTO\n{}\n{:?}", m.path.display(), m.video)).unwrap_or_default();
+            let text = if text.contains("\n\n") { text } else { text + "\n\n" };
+            problems::save(&doing, &(text.clone() + &file));
+            out.send(Msg::Notice { error: true, text: text.split("\n\n").next().unwrap_or("").into() });
+        }
+        out.send(Msg::Busy(None));
+        if quit {
+            return out.send(Msg::Closed);
+        }
+    }
+}
+
+/// The parts of VapourSynth, unpacked by `instalar-motor.sh`.
+pub fn runtime() -> PathBuf {
+    // VSScript compares real paths, so links must be resolved.
+    let r = data_dir().join("runtime");
+    r.canonicalize().unwrap_or(r)
+}
+
+/// Environment for the bundled Python and vspipe, apart from the VapourSynth of the system.
+fn runtime_env() -> Vec<(&'static str, String)> {
+    let r = runtime().display().to_string();
+    vec![
+        ("PYTHONHOME", r.clone()),
+        ("LD_LIBRARY_PATH", format!("{r}/lib")),
+        ("XDG_CONFIG_HOME", format!("{r}/config")),
+        ("PYTHONDONTWRITEBYTECODE", "1".into()),
+    ]
+}
+
+fn motor(memory: i64, args: &[&str]) -> Res<Vec<u8>> {
+    let python = runtime().join("bin/python3.14").display().to_string();
+    let script = data_dir().join("motor.py").display().to_string();
+    let mut c = boxed(memory, 0);
+    c.arg("env").args(runtime_env().iter().map(|(k, v)| format!("{k}={v}"))).args([&python, &script]).args(args);
+    let out = c.output().map_err(|e| format!("Não consegui iniciar o VapourSynth: {e}"))?;
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let last = err.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("Information"));
+    let ended = problems::exit_text(out.status);
+    let short = last.map_or(format!("VapourSynth {ended}"), |l| l.trim_start_matches("RuntimeError: ").into());
+    // The script is the argument after the mode.
+    let script = args.get(1).and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
+    let script: String = script.lines().enumerate().map(|(i, l)| format!("{:>4}  {l}\n", i + 1)).collect();
+    Err(format!("{short}\n\nVAPOURSYNTH ({})\nComo terminou: {ended}\n\nMENSAGENS\n{}\n\nSCRIPT DO VAPOURSYNTH\n{script}", args.join(" "), err.trim()))
+}
+
+/// Describing 400 filters takes a second or two, so the answer is kept until VapourSynth or the helper changes.
+fn filters() -> Res<Value> {
+    let source = include_str!("motor.py");
+    let dir = data_dir();
+    let r = runtime();
+    let vs = r.join("lib/python3.14/site-packages/vapoursynth");
+    let python = r.join("bin/python3.14");
+    let meta = fs::metadata(&python).map_err(|_| format!("Falta o VapourSynth em {}. Rode instalar-motor.sh.", r.display()))?;
+    let err = |e: std::io::Error| e.to_string();
+    fs::write(dir.join("motor.py"), source).map_err(err)?;
+    let mtime = meta.modified().map_err(err)?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    fs::create_dir_all(r.join("config/vapoursynth")).map_err(err)?;
+    let line = format!("{} = [{}, {}, \"{mtime}\"]\n", py(&vs.join("libvsscript.so").to_string_lossy()), py(&python.to_string_lossy()), py(&r.join("lib/libpython3.14.so").to_string_lossy()));
+    fs::write(r.join("config/vapoursynth/vapoursynth.toml"), line).map_err(err)?;
+    let mut h = DefaultHasher::new();
+    (source, mtime).hash(&mut h);
+    let cache = dir.join(format!("filtros-{:x}.json", h.finish()));
+    if let Some(v) = fs::read(&cache).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        return Ok(v);
+    }
+    let answer = motor(40, &["describe"])?;
+    let v = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
+    fs::write(cache, answer).map_err(err)?;
+    Ok(v)
+}
+
+fn settings_file() -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join(".config/transmuta/ajustes.json")
+}
+
+fn ffmpeg(args: &[&str]) -> Res<String> {
+    let o = Command::new("ffmpeg").arg("-hide_banner").args(args).output().map_err(|e| format!("Não achei o ffmpeg: {e}"))?;
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+impl Native {
+    fn new(out: Out) -> Res<Self> {
+        fs::create_dir_all(data_dir()).map_err(|e| e.to_string())?;
+        let encoders = ffmpeg(&["-encoders"])?;
+        let has = |name: &str| encoders.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+        let codecs = CODECS.into_iter().filter(|c| has(c.1)).collect();
+        let saved = fs::read(settings_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut n = Native {
+            out,
+            models: HashMap::new(),
+            defaults: HashMap::new(),
+            encoders,
+            codecs,
+            media: None,
+            extra_audio: vec![],
+            extra_subs: vec![],
+            saved,
+        };
+        let filters = filters()?;
+        n.build_main();
+        n.build_filters(&filters);
+        n.build_audio();
+        n.build_subs();
+        n.build_rest();
+        Ok(n)
+    }
+
+    /// Puts remembered values back, unless they no longer fit.
+    fn insert(&mut self, model: &str, mut fields: Vec<Field>) {
+        for f in &mut fields {
+            self.defaults.entry(format!("{model}/{}", f.name)).or_insert(f.value.clone());
+            if let Some(v) = self.saved[model][&f.name].as_str()
+                && check(f, v).is_ok()
+            {
+                f.value = v.into();
+            }
+        }
+        self.models.insert(model.into(), fields);
+    }
+
+    fn get(&self, model: &str, name: &str) -> &str {
+        let list = self.models.get(model).map(Vec::as_slice).unwrap_or_default();
+        list.binary_search_by(|f| f.name.as_str().cmp(name)).map_or("", |i| &list[i].value)
+    }
+
+    /// None for an empty field.
+    fn given(&self, model: &str, name: &str) -> Option<&str> {
+        Some(self.get(model, name)).filter(|v| !v.is_empty())
+    }
+
+    fn on(&self, model: &str, name: &str) -> bool {
+        self.get(model, name) == "true"
+    }
+
+    fn number(&self, model: &str, name: &str) -> i64 {
+        self.get(model, name).parse().unwrap_or(0)
+    }
+
+    fn put(&mut self, model: &str, name: &str, value: &str) {
+        if let Some(f) = self.models.get_mut(model).and_then(|l| l.iter_mut().find(|f| f.name == name)) {
+            f.value = value.into();
+        }
+    }
+
+    fn send(&self, model: &str) {
+        self.out.send(Msg::Model(model.into(), self.models.get(model).cloned().unwrap_or_default()));
+    }
+
+    fn build_main(&mut self) {
+        let mut p = Page::default();
+        p.text("input", "", "", "");
+        p.text("output", "", "", "");
+        p.at(&["Base"], "groupBox_2");
+        p.list("videoStream", "Vídeo", &[""; 0], "", "Qual faixa de vídeo do arquivo usar.");
+        p.at(&["Base"], "handlingGroupBox");
+        let codecs: Vec<&str> = self.codecs.iter().map(|c| c.0).chain(["passthrough"]).collect();
+        p.list("videoHandling", "Video", &codecs, "x264", "Codec de vídeo da saída. \"passthrough\" copia o vídeo sem converter; os filtros não valem.");
+        p.list("audioHandling", "Audio", &["passthrough all", "convert all", "custom", "ignore"], "passthrough all", "passthrough all: copia todas as faixas.\nconvert all: converte todas com o codec escolhido na aba Audio.\ncustom: cada faixa segue o que está na aba Audio.\nignore: saída sem áudio.");
+        p.list("subtitleHandling", "Subtitle", &["custom", "ignore"], "custom", "custom: as faixas ligadas na aba Subtitle.");
+        p.list("chapterHandling", "Chapter", &["custom", "ignore"], "custom", "custom: os capítulos da aba Chapter, que começa com os do arquivo.");
+        p.list("tagHandling", "Tags", &["passthrough", "ignore"], "passthrough", "passthrough: copia as informações do arquivo. As da aba Tags valem sempre.");
+        p.flag("attachments", "Copiar anexos (MKV)", true, "Fontes e outros arquivos guardados dentro do MKV.");
+        self.insert(MAIN, p.done());
+    }
+
+    fn build_filters(&mut self, filters: &Value) {
+        let mut p = Page::default();
+        const SIZE: [&str; 1] = ["Crop/Resize"];
+        p.at(&SIZE, "croppingGroupBox");
+        p.flag("autoCrop", "Achar bordas pretas", false, "Procura bordas pretas em vários pontos do vídeo e preenche os quatro valores.");
+        for (n, l) in [("cropLeft", "Esquerda"), ("cropTop", "Topo"), ("cropRight", "Direita"), ("cropBottom", "Base")] {
+            p.number(n, l, 0, (0, 16000), "Pontos a cortar deste lado.");
+        }
+        p.at(&SIZE, "resizeGroupBox");
+        p.text("resizeWidth", "Largura", "", "Vazio: não muda, ou acompanha a altura.");
+        p.text("resizeHeight", "Altura", "", "Vazio: não muda, ou acompanha a largura.");
+        p.list("resizeKernel", "Método", &["Spline36", "Spline64", "Lanczos", "Bicubic", "Bilinear", "Point"], "Spline36", "");
+        p.flag("squarePixels", "Converter para pixel quadrado", false, "Redimensiona para que o PAR da saída seja 1:1.");
+        p.at(&SIZE, "expandGroupBox");
+        p.text("expand", "Tamanho com bordas", "", "Põe a imagem no centro de uma tela preta, por exemplo 1920x1080.");
+        p.at(&SIZE, "parGroupBox");
+        p.number("inputParW", "PAR do arquivo, largura", 1, (1, 100_000), "Formato do pixel. Corrija aqui se o arquivo estiver marcado errado.");
+        p.number("inputParH", "PAR do arquivo, altura", 1, (1, 100_000), "");
+        p.text("outputPar", "PAR da saída", "", "Vazio: calculado. Ou force, por exemplo 852:1000.");
+        const TIME: [&str; 2] = ["Filtering", "Tempo e varredura"];
+        p.at(&TIME, "");
+        p.list("scan", "Varredura do arquivo", &["automática", "progressivo", "tff", "bff"], "automática", "tff: campo de cima primeiro. bff: campo de baixo primeiro.");
+        p.text("cuts", "Manter só os quadros", "", "Trechos por número de quadro, por exemplo 0-999; 5000-7500. Vazio: tudo.");
+        p.text("assumeFps", "Tratar como (quadros/s)", "", "Muda só a velocidade, sem criar nem tirar quadros. O áudio não acompanha. Exemplo: 25 ou 24000/1001");
+        p.text("changeFps", "Converter para (quadros/s)", "", "Repete ou descarta quadros e mantém a duração. Exemplo: 30000/1001");
+        p.at(&["Filtering", "FFmpeg"], "");
+        p.text("ffmpegFilter", "Filtros de vídeo", "", "Cadeia de filtros do FFmpeg, depois dos filtros do Vapoursynth. Exemplo: hflip,eq=contrast=1.1\nNão aparece na prévia.");
+        for f in filters.as_array().into_iter().flatten() {
+            let (key, tab) = (text(&f["key"]), text(&f["tab"]));
+            p.at(&["Filtering", "Vapoursynth", &tab], "");
+            p.flag(&format!("vsUse{key}"), &key, false, &text(&f["tip"]));
+            for a in f["params"].as_array().into_iter().flatten() {
+                let (label, default) = (text(&a["name"]), text(&a["default"]));
+                let name = format!("vs{key}:{label}");
+                let mut tip = text(&a["tip"]);
+                if !default.is_empty() {
+                    tip += &format!("\nPadrão: {default}");
+                }
+                match a["type"].as_str() {
+                    Some("bool") => p.flag(&name, &label, default == "True", &tip),
+                    Some("enum") => {
+                        let mut values: Vec<String> = a["values"].as_array().into_iter().flatten().map(text).collect();
+                        if !values.contains(&default) {
+                            values.insert(0, default.clone());
+                        }
+                        p.list(&name, &label, &values, &default, &tip);
+                    }
+                    _ => p.text(&name, &label, &default, &tip),
+                }
+            }
+            p.number(&format!("vs{key}GimmickPosition"), "Posição na cadeia", f["order"].as_i64().unwrap_or(50), (0, 100), "Filtros com número menor agem antes. Corte e redimensionamento ficam na posição 50.");
+            p.text(&format!("vs{key}GimmickOnly"), "Só nos quadros", "", "Exemplo: 100-500");
+            p.text(&format!("vs{key}GimmickRegion"), "Só na região", "", "x,y,largura,altura");
+            p.number(&format!("vs{key}GimmickMerge"), "Mesclagem (%)", 100, (0, 100), "100 usa só o resultado; 50 mistura metade do original.");
+        }
+        self.insert(FILTER, p.done());
+    }
+
+    fn build_audio(&mut self) {
+        let mut p = Page::default();
+        let has = |c: &&&str| **c == "copy" || self.encoders.lines().any(|l| l.split_whitespace().nth(1) == Some(c));
+        let codecs: Vec<&str> = AUDIO_CODECS.iter().filter(has).copied().collect();
+        p.at(&["Audio"], "Geral ");
+        p.list("codecAll", "Codec em convert all", &codecs[1..], "aac", "");
+        p.text("bitrateAll", "Taxa em convert all", "192k", "Exemplo: 192k. Não vale para FLAC, ALAC e PCM.");
+        p.text("audioInput", "Arquivos extras", "", "Caminhos de outros arquivos de áudio, separados por ponto e vírgula.");
+        for (i, t) in self.all_tracks(AUDIO).iter().enumerate() {
+            let n = |s: &str| format!("a{i}.{s}");
+            p.at(&["Audio"], &format!("Faixa {} ({})", i + 1, t.about));
+            p.flag(&n("use"), "Usar", true, "");
+            p.list(&n("codec"), "Codec", &codecs, "copy", "Vale com Audio em \"custom\". copy: não converte.");
+            p.text(&n("bitrate"), "Taxa de bits", "", "Exemplo: 192k");
+            p.text(&n("channels"), "Canais", "", "Exemplo: 2");
+            p.text(&n("rate"), "Amostras/s", "", "Exemplo: 48000");
+            p.text(&n("gain"), "Ganho (dB)", "", "Exemplo: 3 ou -2.5");
+            p.flag(&n("normalize"), "Normalizar volume", false, "loudnorm, EBU R128");
+            p.text(&n("tempo"), "Velocidade", "", "Muda a duração sem mudar o tom. Exemplo: 1.04");
+            p.text(&n("filter"), "Filtros do FFmpeg", "", "Exemplo: highpass=f=80");
+            p.text(&n("delay"), "Atraso (ms)", "", "Negativo adianta.");
+            p.text(&n("lang"), "Idioma", &t.lang, "Código de três letras, como por ou eng.");
+            p.text(&n("title"), "Título", &t.title, "");
+            p.flag(&n("default"), "Faixa padrão", t.default, "");
+        }
+        self.insert(AUDIO, p.done());
+    }
+
+    fn build_subs(&mut self) {
+        let mut p = Page::default();
+        p.at(&["Subtitle"], "Geral ");
+        p.text("subtitleInput", "Arquivos extras", "", "Caminhos de arquivos de legenda, separados por ponto e vírgula.");
+        for (i, t) in self.all_tracks(SUBS).iter().enumerate() {
+            let n = |s: &str| format!("s{i}.{s}");
+            p.at(&["Subtitle"], &format!("Legenda {} ({})", i + 1, t.about));
+            p.flag(&n("use"), "Usar", true, "");
+            p.flag(&n("burn"), "Queimar na imagem", false, "A legenda passa a fazer parte do vídeo. Não aparece na prévia.");
+            p.text(&n("delay"), "Atraso (ms)", "", "Negativo adianta. Não vale para legenda queimada.");
+            p.text(&n("lang"), "Idioma", &t.lang, "Código de três letras, como por ou eng.");
+            p.text(&n("title"), "Título", &t.title, "");
+            p.flag(&n("default"), "Faixa padrão", t.default, "");
+            p.flag(&n("forced"), "Forçada", t.forced, "");
+        }
+        self.insert(SUBS, p.done());
+    }
+
+    fn build_rest(&mut self) {
+        let mut p = Page::default();
+        p.at(&["Chapter"], "");
+        p.text("chapters", "Capítulos", "", "Tempo e nome, separados por ponto e vírgula. Exemplo: 0:00 Início; 5:30 Parte 2");
+        p.text("every", "Ou um a cada (minutos)", "", "Preenche a lista acima.");
+        self.insert(CHAPTERS, p.done());
+
+        let mut p = Page::default();
+        p.at(&["Tags"], "Arquivo");
+        for (n, l) in [("title", "Título"), ("artist", "Artista"), ("album", "Álbum"), ("date", "Data"), ("genre", "Gênero"), ("comment", "Comentário"), ("description", "Descrição"), ("copyright", "Direitos")] {
+            p.text(n, l, "", "Vazio: mantém o do arquivo.");
+        }
+        p.text("custom", "Outras", "", "nome=valor, separadas por ponto e vírgula.");
+        p.text("cover", "Imagem de capa", "", "Caminho de um JPG ou PNG. MKV, MP4 e MOV.");
+        p.at(&["Tags"], "Vídeo");
+        p.text("videoTitle", "Título da faixa", "", "");
+        p.text("videoLang", "Idioma da faixa", "", "Código de três letras.");
+        self.insert(TAGS, p.done());
+
+        let mut p = Page::default();
+        p.at(&["Config"], "Saída");
+        p.text("folder", "Pasta de saída", "", "Vazio: a mesma do arquivo.");
+        p.text("suffix", "Final do nome", " - convertido", "");
+        p.list("container", "Contêiner", &["mkv", "mp4", "mov", "webm", "avi", "ts"], "mkv", "Para os próximos arquivos.");
+        p.at(&["Config"], "Processamento");
+        p.flag("gpu", "QTGMC na placa de vídeo", true, "Usa a GPU na busca de movimento e na interpolação. Desligue se der erro.");
+        p.flag("autoDeinterlace", "Ligar QTGMC em vídeo entrelaçado", true, "");
+        p.list("reader", "Leitor de vídeo", &["automático", "L-SMASH", "BestSource", "FFMS2"], "automático", "automático: L-SMASH, ou BestSource em taxa de quadros variável.\nBestSource é o mais exato e o mais lento para abrir.");
+        self.insert(CONFIG, p.done());
+
+        let mut p = Page::default();
+        p.at(&["Jobs", "Queue"], "");
+        p.number("memory", "Memória máxima (%)", 40, (10, 90), "Se uma conversão passar disto, só ela é encerrada. Vale para os próximos jobs.");
+        p.number("nice", "Gentileza (0 a 19)", 10, (0, 19), "Quanto maior, mais a conversão cede o processador aos outros programas.");
+        self.insert(JOBS, p.done());
+    }
+
+    fn encoder(&self) -> Option<&'static str> {
+        self.codecs.iter().find(|c| c.0 == self.get(MAIN, "videoHandling")).map(|c| c.1)
+    }
+
+    fn codec_model(&self) -> Option<&'static str> {
+        encoder_model(self.get(MAIN, "videoHandling"))
+    }
+
+    fn build_codec(&mut self) -> Res<()> {
+        let (Some(encoder), Some(model)) = (self.encoder(), self.codec_model()) else { return Ok(()) };
+        let tab = self.get(MAIN, "videoHandling").to_string();
+        let (opts, mut pix) = parse_help(&ffmpeg(&["-h", &format!("encoder={encoder}")])?);
+        let mut p = Page::default();
+        p.at(&[&tab], "Geral");
+        pix.insert(0, "automático".into());
+        p.list("pix_fmt", "Formato de cor", &pix, "automático", "automático: o mais próximo do vídeo, sem perder bits quando o codec permite.");
+        p.text("b:v", "Taxa de bits", "", "Exemplo: 5M. Vazio: por qualidade.");
+        if TWO_PASS.contains(&encoder) {
+            p.flag("twoPass", "Duas passagens", false, "Só com taxa de bits.");
+        }
+        p.text("g", "Quadros entre chaves (GOP)", "", "");
+        p.text("bf", "Quadros B", "", "");
+        p.text("threads", "Threads", "", "");
+        p.text("extra", "Argumentos livres", "", "Vão para o FFmpeg como estão. Exemplo: -x265-params aq-mode=3:zones=0,99,q=20");
+        p.at(&[&tab], "Opções do codec");
+        for mut o in opts {
+            let known: &[&str] = match (encoder, o.name.as_str()) {
+                ("libx264" | "libx265", "preset") => &["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"],
+                ("libx264", "tune") => &["film", "animation", "grain", "stillimage", "psnr", "ssim", "fastdecode", "zerolatency"],
+                ("libx265", "tune") => &["psnr", "ssim", "grain", "zerolatency", "fastdecode", "animation"],
+                ("libx264", "profile") => &["baseline", "main", "high", "high10", "high422", "high444"],
+                ("libx265", "profile") => &["main", "main10", "main12", "main422-10", "main422-12", "main444-8", "main444-10", "main444-12"],
+                _ => &[],
+            };
+            o.values.extend(known.iter().map(|k| k.to_string()));
+            if o.kind == "boolean" && o.default != "true" && o.default != "false" {
+                o.values = vec!["true".into(), "false".into()];
+            }
+            let number = o.default.parse::<f64>().is_ok();
+            if o.kind == "boolean" && o.values.is_empty() {
+                p.flag(&o.name, &o.name, o.default == "true", &o.tip);
+            } else if !o.values.is_empty() && o.kind != "flags" {
+                if !o.values.contains(&o.default) {
+                    o.values.insert(0, o.default.clone());
+                }
+                p.list(&o.name, &o.name, &o.values, &o.default, &o.tip);
+            } else if number && matches!(o.kind.as_str(), "int" | "float" | "double") {
+                let kind = if o.kind == "int" { Kind::Int } else { Kind::Float };
+                let f = p.add(kind, &o.name, &o.name, &o.default, &o.tip);
+                (f.min, f.max, f.step) = (o.min, o.max, if o.kind == "int" { 1.0 } else { 0.1 });
+            } else {
+                p.text(&o.name, &o.name, &o.default, &format!("{}\n{}", o.tip, o.values.join(", ")));
+            }
+        }
+        self.insert(model, p.done());
+        if self.saved[model].is_null() {
+            let better: &[(&str, &str)] = match encoder {
+                // Without a quality these pick a low one.
+                "libx264" | "libx265" => &[("crf", "18")],
+                // Plain DNxHD only takes a few frame sizes; DNxHR takes any.
+                "dnxhd" => &[("profile", "dnxhr_hqx"), ("pix_fmt", "yuv422p10le")],
+                _ => &[],
+            };
+            better.iter().for_each(|(n, v)| self.put(model, n, v));
+        }
+        Ok(())
+    }
+
+    fn send_tabs(&self) {
+        let mut main = vec!["Base".to_string()];
+        main.extend(self.encoder().map(|_| self.get(MAIN, "videoHandling").to_string()));
+        main.extend(["Crop/Resize", "Filtering", "Audio", "Subtitle", "Chapter", "Tags", "Config", "Jobs", "Log"].map(String::from));
+        let mut kinds: Vec<String> = vec![];
+        for f in self.models[FILTER].iter().filter(|f| f.tab.len() == 3) {
+            if !kinds.contains(&f.tab[2]) {
+                kinds.push(f.tab[2].clone());
+            }
+        }
+        kinds.sort();
+        let more = ["Vapoursynth", "Tempo e varredura", "FFmpeg"].map(String::from).to_vec();
+        self.out.send(Msg::Tabs(vec![main, more, kinds, vec!["Queue".into()]]));
+    }
+
+    fn all_tracks(&self, model: &str) -> Vec<Track> {
+        let (own, extra) = match model {
+            AUDIO => (self.media.as_ref().map(|m| &m.audio), &self.extra_audio),
+            _ => (self.media.as_ref().map(|m| &m.subs), &self.extra_subs),
+        };
+        own.into_iter().flatten().chain(extra).cloned().collect()
+    }
+
+    fn handle(&mut self, cmd: Cmd) -> Res<()> {
+        match cmd {
+            Cmd::Load(p) => self.load(&p, 0),
+            Cmd::Model(m) => {
+                if self.codec_model() == Some(m.as_str()) && !self.models.contains_key(&m) {
+                    self.build_codec()?;
+                }
+                self.send(&m);
+                Ok(())
+            }
+            Cmd::Set { model, field, value } => {
+                let r = self.set(&model, &field, value.trim());
+                self.send(&model);
+                if model != MAIN {
+                    self.send(MAIN);
+                }
+                r
+            }
+            Cmd::Add { start } => self.add(start),
+            Cmd::Job { action, id } => {
+                queue::act(action, &id)?;
+                self.out.send(Msg::Jobs(queue::runs()));
+                Ok(())
+            }
+            Cmd::Preview { frame } => self.preview(frame),
+            Cmd::Script => {
+                let m = self.media.as_ref().ok_or("Abra um vídeo primeiro")?;
+                self.out.send(Msg::Script(self.script(m, false)?.0));
+                Ok(())
+            }
+            Cmd::Click { .. } => Ok(()),
+            Cmd::Quit { save } => if save { self.save() } else { Ok(()) },
+        }
+    }
+
+    fn set(&mut self, model: &str, name: &str, value: &str) -> Res<()> {
+        let f = self.models.get(model).and_then(|l| l.iter().find(|f| f.name == name)).ok_or("Ajuste desconhecido")?;
+        check(f, value)?;
+        self.put(model, name, value);
+        match (model, name) {
+            (MAIN, "videoHandling") => {
+                self.build_codec()?;
+                self.send_tabs();
+            }
+            (MAIN, "videoStream") => {
+                let n = value.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                if let Some(path) = self.media.as_ref().map(|m| m.path.clone()) {
+                    self.load(&path, n)?;
+                }
+            }
+            (AUDIO, "audioInput") | (SUBS, "subtitleInput") => {
+                let kind = if model == AUDIO { "audio" } else { "subtitle" };
+                let mut found = vec![];
+                for file in value.split(';').map(str::trim).filter(|f| !f.is_empty()) {
+                    let t = tracks(&probe(&["-show_streams"], Path::new(file))?, kind, Path::new(file), true);
+                    if t.is_empty() {
+                        return Err(format!("Nada para usar em {file}"));
+                    }
+                    found.extend(t);
+                }
+                let old: Vec<(String, String)> = self.models[model].iter().map(|f| (f.name.clone(), f.value.clone())).collect();
+                if model == AUDIO {
+                    self.extra_audio = found;
+                    self.build_audio();
+                } else {
+                    self.extra_subs = found;
+                    self.build_subs();
+                }
+                old.iter().for_each(|(n, v)| self.put(model, n, v));
+            }
+            (CHAPTERS, "every") if !value.is_empty() => {
+                let step = value.replace(',', ".").parse::<f64>().ok().filter(|m| *m >= 0.1).ok_or("Minutos: um número a partir de 0.1")? * 60.0;
+                let end = self.media.as_ref().ok_or("Abra um vídeo primeiro")?.duration;
+                let list: Vec<String> = (0..).map(|i| i as f64 * step).take_while(|t| *t < end).enumerate().map(|(i, t)| format!("{} Capítulo {}", clock(t), i + 1)).collect();
+                self.put(CHAPTERS, "chapters", &list.join("; "));
+            }
+            (FILTER, "autoCrop") if value == "true" => self.auto_crop()?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn save(&mut self) -> Res<()> {
+        // Values that belong to one file are not kept.
+        let per_file = |m: &str, n: &str| {
+            matches!(m, CHAPTERS | TAGS | SUBS)
+                || matches!(n, "input" | "output" | "videoStream" | "audioInput" | "autoCrop" | "cuts" | "scan" | "inputParW" | "inputParH" | "vsUseQTGMC")
+                || n.starts_with("crop")
+                || (m == AUDIO && n.contains('.'))
+        };
+        let mut all = self.saved.as_object().cloned().unwrap_or_default();
+        for (m, fields) in &self.models {
+            let keep = fields.iter().filter(|f| !per_file(m, &f.name)).map(|f| (f.name.clone(), Value::from(f.value.clone())));
+            all.insert(m.clone(), Value::Object(keep.collect()));
+        }
+        let file = settings_file();
+        fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, Value::Object(all).to_string())).map_err(|e| format!("{}: {e}", file.display()))
+    }
+
+    fn load(&mut self, path: &Path, stream: usize) -> Res<()> {
+        path.to_str().ok_or("O caminho do arquivo não é UTF-8")?;
+        let m = read_media(path, stream)?;
+        let new_file = self.media.as_ref().is_none_or(|old| old.path != m.path);
+        self.put(MAIN, "input", &path.to_string_lossy());
+        if let Some(f) = self.models.get_mut(MAIN).and_then(|l| l.iter_mut().find(|f| f.name == "videoStream")) {
+            f.value = m.videos.get(stream).cloned().unwrap_or_default();
+            f.elements = m.videos.clone();
+        }
+        for n in ["cropLeft", "cropTop", "cropRight", "cropBottom"] {
+            self.put(FILTER, n, "0");
+        }
+        for (n, v) in [("autoCrop", "false"), ("cuts", ""), ("scan", "automática")] {
+            self.put(FILTER, n, v);
+        }
+        self.put(FILTER, "inputParW", &m.video.par.0.to_string());
+        self.put(FILTER, "inputParH", &m.video.par.1.to_string());
+        let interlaced = m.video.scan != "progressivo";
+        if self.on(CONFIG, "autoDeinterlace") {
+            self.put(FILTER, "vsUseQTGMC", &interlaced.to_string());
+            if interlaced {
+                self.out.send(Msg::Notice { error: false, text: format!("Vídeo entrelaçado ({}): QTGMC ligado.", m.video.scan) });
+            }
+        }
+        self.put(CHAPTERS, "chapters", &m.chapters);
+        self.put(CHAPTERS, "every", "");
+        if new_file {
+            let folder = match self.get(CONFIG, "folder") {
+                "" => path.parent().unwrap_or(Path::new("/")).to_path_buf(),
+                f => f.into(),
+            };
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let name = format!("{stem}{}.{}", self.get(CONFIG, "suffix"), self.get(CONFIG, "container"));
+            let output = safe_output(&folder.join(name).to_string_lossy(), "", |p| p.exists());
+            self.put(MAIN, "output", &output.to_string_lossy());
+            (self.extra_audio, self.extra_subs) = (vec![], vec![]);
+            for f in self.models.get_mut(TAGS).into_iter().flatten() {
+                f.value.clear();
+            }
+        }
+        self.out.send(Msg::Source(m.info.clone()));
+        self.media = Some(m);
+        if new_file {
+            // The fields of the old tracks would come back as defaults.
+            self.defaults.retain(|k, _| !(k.starts_with(AUDIO) || k.starts_with(SUBS)));
+            self.build_audio();
+            self.build_subs();
+        }
+        for m in [MAIN, FILTER, AUDIO, SUBS, CHAPTERS, TAGS] {
+            self.send(m);
+        }
+        Ok(())
+    }
+
+    fn auto_crop(&mut self) -> Res<()> {
+        let m = self.media.as_ref().ok_or("Abra um vídeo primeiro")?;
+        let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, 0, 0);
+        for i in 1..=5 {
+            let at = (m.duration * i as f64 / 6.0).to_string();
+            let map = format!("0:{}", m.video.index);
+            let o = Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostdin", "-ss", &at, "-i"])
+                .arg(&m.path)
+                .args(["-map", &map, "-frames:v", "12", "-vf", "cropdetect=limit=24/255:round=2:reset=0", "-f", "null", "-"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            let log = String::from_utf8_lossy(&o.stderr);
+            let Some(found) = log.rsplit_once("crop=").map(|c| c.1.split_whitespace().next().unwrap_or("")) else { continue };
+            // A black picture gives negative sizes.
+            if let [w, h, x, y] = found.split(':').filter_map(|n| n.parse::<i64>().ok()).collect::<Vec<_>>()[..]
+                && w > 0
+                && h > 0
+            {
+                (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x + w), bottom.max(y + h));
+            }
+        }
+        if right == 0 {
+            return Err("Só achei quadros pretos".into());
+        }
+        let sides = [("cropLeft", left), ("cropTop", top), ("cropRight", m.video.width - right), ("cropBottom", m.video.height - bottom)];
+        sides.iter().for_each(|(n, v)| self.put(FILTER, n, &v.to_string()));
+        Ok(())
+    }
+
+    /// Frame size and pixel shape of the result.
+    fn shape(&self, m: &Media) -> Res<(i64, i64, (i64, i64))> {
+        let side = |n: &str| self.number(FILTER, n);
+        let crop = (m.video.width - side("cropLeft") - side("cropRight"), m.video.height - side("cropTop") - side("cropBottom"));
+        if crop.0 < 2 || crop.1 < 2 {
+            return Err("O corte não deixa nada da imagem".into());
+        }
+        let size = |n: &str| match self.get(FILTER, n) {
+            "" => Ok(None),
+            t => t.parse::<i64>().ok().filter(|n| (16..=16384).contains(n)).map(Some).ok_or(format!("Tamanho inválido: {t}")),
+        };
+        let par = (side("inputParW"), side("inputParH"));
+        let (w, h, mut par) = geometry(crop, par, size("resizeWidth")?, size("resizeHeight")?, self.on(FILTER, "squarePixels"));
+        if let Some(t) = self.given(FILTER, "outputPar") {
+            let (a, b) = t.split_once([':', '/']).ok_or("PAR da saída: use largura:altura")?;
+            par = match (a.trim().parse(), b.trim().parse()) {
+                (Ok(a @ 1..), Ok(b @ 1..)) => reduce(a, b),
+                _ => return Err("PAR da saída: use largura:altura".into()),
+            };
+        }
+        Ok((w, h, par))
+    }
+
+    /// The VapourSynth script, and whether it does anything that FFmpeg alone would not.
+    fn script(&self, m: &Media, preview: bool) -> Res<(String, bool)> {
+        let v = &m.video;
+        let get = |n: &str| self.get(FILTER, n);
+        let (w, h, _) = self.shape(m)?;
+        let mut needed = false;
+        let mut s = format!("import sys\nsys.path.insert(0, {})\nimport motor\nfrom motor import core, vs\n", py(&data_dir().to_string_lossy()));
+        let file = py(&m.path.to_string_lossy());
+        let mut id = DefaultHasher::new();
+        (&m.path, fs::metadata(&m.path).and_then(|f| f.modified()).ok()).hash(&mut id);
+        let cache = std::env::home_dir().unwrap_or_default().join(".cache/transmuta");
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let index = py(&cache.join(format!("{:x}", id.finish())).to_string_lossy());
+        // VapourSynth goes well over this: 2048 took more than 4 GB with QTGMC on SD video, 400 took 2 GB at the same speed.
+        s += "core.max_cache_size = 600\n";
+        let matrix = match v.color[1].as_str() {
+            "bt470bg" => 5,
+            "smpte170m" => 6,
+            "bt2020nc" => 9,
+            "bt709" => 1,
+            _ if v.height >= 720 => 1,
+            _ if v.height > 486 => 5,
+            _ => 6,
+        };
+        let _ = writeln!(s, "motor.MATRIX = {matrix}");
+        let reader = match self.get(CONFIG, "reader") {
+            "automático" if v.vfr => "BestSource",
+            "automático" => "L-SMASH",
+            r => r,
+        };
+        let _ = match reader {
+            // A variable rate becomes constant here, so that the sound stays in step.
+            "BestSource" => writeln!(s, "clip = core.bs.VideoSource({file}, track={}, cachepath={index}, fpsnum={}, fpsden={})", v.index, if v.vfr { v.fps.0 } else { -1 }, v.fps.1),
+            "FFMS2" => writeln!(s, "clip = core.ffms2.Source({file}, track={}, cachefile={index} + '.ffindex')", v.index),
+            _ => writeln!(s, "clip = core.lsmas.LWLibavSource({file}, stream_index={}, cachefile={index} + '.lwi')", v.index),
+        };
+        let scan = if get("scan") == "automática" { v.scan } else { get("scan") };
+        let field = ["progressivo", "bff", "tff"].iter().position(|s| *s == scan).unwrap_or(0);
+        let _ = writeln!(s, "clip = core.std.SetFrameProps(clip, _FieldBased={field}, _Matrix={matrix})\nsource = clip");
+
+        let mut chain: Vec<(i64, String)> = vec![];
+        let sides = ["cropLeft", "cropRight", "cropTop", "cropBottom"].map(|n| self.number(FILTER, n));
+        if sides != [0; 4] {
+            chain.push((50, format!("clip = core.std.Crop(clip, {}, {}, {}, {})", sides[0], sides[1], sides[2], sides[3])));
+        }
+        if (w, h) != (v.width - sides[0] - sides[1], v.height - sides[2] - sides[3]) {
+            chain.push((50, format!("clip = core.resize.{}(clip, {w}, {h})", get("resizeKernel"))));
+        }
+        if let Some(t) = self.given(FILTER, "expand") {
+            let (a, b) = t.split_once('x').and_then(|(a, b)| Some((a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?))).ok_or("Tamanho com bordas: use 1920x1080")?;
+            let (x, y) = (a - w, b - h);
+            if x < 0 || y < 0 {
+                return Err(format!("A imagem ({w}x{h}) não cabe em {t}"));
+            }
+            // Chroma needs even positions.
+            let (l, u) = (x / 4 * 2, y / 4 * 2);
+            chain.push((50, format!("clip = core.std.AddBorders(clip, {l}, {}, {u}, {})", x - l, y - u)));
+        }
+        let fields = &self.models[FILTER];
+        for f in fields.iter().filter(|f| f.value == "true") {
+            let Some(key) = f.name.strip_prefix("vsUse") else { continue };
+            let prefix = format!("vs{key}:");
+            let args: Vec<String> = fields
+                .iter()
+                .filter_map(|a| Some((a.name.strip_prefix(&prefix)?, a)))
+                .filter(|(_, a)| self.defaults[&format!("{FILTER}/{}", a.name)] != a.value)
+                .map(|(n, a)| format!("{}: {}", py(n), py(&a.value)))
+                .collect();
+            let g = |n: &str| get(&format!("vs{key}Gimmick{n}"));
+            let mut line = format!("clip = motor.apply(clip, {}, {{{}}}", py(key), args.join(", "));
+            for (n, arg) in [("Only", "only"), ("Region", "region")] {
+                if !g(n).is_empty() {
+                    let _ = write!(line, ", {arg}={}", py(g(n)));
+                }
+            }
+            if g("Merge") != "100" {
+                let _ = write!(line, ", merge={}", g("Merge"));
+            }
+            if key == "QTGMC" && self.on(CONFIG, "gpu") {
+                line += ", gpu=True";
+            }
+            chain.push((g("Position").parse().unwrap_or(50), line + ")"));
+        }
+        chain.sort_by_key(|c| c.0);
+        needed |= !chain.is_empty();
+        for (_, line) in chain {
+            s += &line;
+            s.push('\n');
+        }
+        if !preview {
+            if !parse_cuts(get("cuts"))?.is_empty() {
+                needed = true;
+                let _ = writeln!(s, "clip = motor.keep(clip, {})", py(get("cuts")));
+            }
+            if let Some(t) = self.given(FILTER, "assumeFps") {
+                needed = true;
+                let (n, d) = rate(t)?;
+                let _ = writeln!(s, "clip = core.std.AssumeFPS(clip, fpsnum={n}, fpsden={d})");
+            }
+        }
+        s += "clip.set_output(0)\n";
+        if preview {
+            s += "source.set_output(1)\n";
+        }
+        Ok((s, needed))
+    }
+
+    fn preview(&self, frame: u32) -> Res<()> {
+        let m = self.media.as_ref().ok_or("Abra um vídeo primeiro")?;
+        let dir = data_dir().join("previa");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join("script.vpy");
+        fs::write(&file, self.script(m, true)?.0).map_err(|e| e.to_string())?;
+        motor(self.number(JOBS, "memory"), &["frame", &file.to_string_lossy(), &frame.to_string(), &dir.to_string_lossy()])?;
+        let load = |which: &str| -> Res<ColorImage> {
+            let img = image::open(dir.join(which)).map_err(|e| e.to_string())?.to_rgba8();
+            Ok(ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img))
+        };
+        self.out.send(Msg::Preview { before: load("before.ppm")?, after: load("after.ppm")? });
+        Ok(())
+    }
+
+    fn add(&mut self, start: bool) -> Res<()> {
+        let m = self.media.clone().ok_or("Abra um vídeo primeiro")?;
+        let wanted = self.get(MAIN, "output").to_string();
+        if !Path::new(&wanted).parent().is_some_and(Path::is_dir) || Path::new(&wanted).extension().is_none() {
+            return Err("Escolha um arquivo de saída, com extensão, em uma pasta que existe".into());
+        }
+        let queued: Vec<PathBuf> = queue::runs().into_iter().filter(|r| r.state != "FINISHED").map(|r| r.output.into()).collect();
+        let output = safe_output(&wanted, "", |p| p.exists() || queued.iter().any(|q| q == p));
+        if output != Path::new(&wanted) {
+            self.put(MAIN, "output", &output.to_string_lossy());
+            self.send(MAIN);
+            self.out.send(Msg::Notice { error: false, text: format!("Saída ajustada para {}", output.display()) });
+        }
+        if self.encoder().is_some() && !self.models.contains_key(self.codec_model().unwrap_or("")) {
+            self.build_codec()?;
+        }
+        let dir = queue::new_dir()?;
+        let made = self.job(&m, &output, &dir).and_then(|job| fs::write(dir.join("job.json"), job.to_string()).map_err(|e| e.to_string()));
+        if let Err(e) = made {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        if start {
+            queue::act("start", &dir.file_name().unwrap_or_default().to_string_lossy())?;
+        }
+        self.out.send(Msg::Jobs(queue::runs()));
+        Ok(())
+    }
+
+    /// Writes the files a job needs and returns its description.
+    fn job(&self, m: &Media, output: &Path, dir: &Path) -> Res<Value> {
+        let copy = self.encoder().is_none();
+        let (script, needed) = self.script(m, false)?;
+        let mut frames = m.video.frames;
+        let piped = needed && !copy;
+        if piped {
+            let file = dir.join("script.vpy");
+            fs::write(&file, &script).map_err(|e| e.to_string())?;
+            // Finds a filter that does not fit before the job starts, not hours later in the queue.
+            let info: Value = serde_json::from_slice(&motor(self.number(JOBS, "memory"), &["info", &file.to_string_lossy()])?).map_err(|e| e.to_string())?;
+            frames = info["frames"].as_u64().unwrap_or(frames);
+        }
+        let name = output.file_name().unwrap_or_default().to_string_lossy();
+        let part = output.with_file_name(format!(".parcial-{}-{name}", dir.file_name().unwrap_or_default().to_string_lossy()));
+        let mut steps = vec![];
+        let two = self.codec_model().is_some_and(|c| self.on(c, "twoPass"));
+        for pass in if two { &[1, 2][..] } else { &[0] } {
+            let command = self.command(m, &part, dir, piped, *pass)?;
+            self.out.send(Msg::Log(vec![command.clone()]));
+            steps.push(Step { kind: if *pass == 1 { "análise".into() } else { "conversão".into() }, command });
+        }
+        steps.push(Step { kind: "renomear".into(), command: format!("mv -n -- {0} {1} && test ! -e {0}", quote(&part.to_string_lossy()), quote(&output.to_string_lossy())) });
+        let steps: Vec<Value> = steps.into_iter().map(|s| json!({"kind": s.kind, "command": s.command})).collect();
+        Ok(json!({"output": output, "part": part, "frames": frames, "steps": steps,
+            "memory": self.number(JOBS, "memory"), "nice": self.number(JOBS, "nice")}))
+    }
+
+    /// `pass`: 0 for a single one.
+    fn command(&self, m: &Media, output: &Path, dir: &Path, piped: bool, pass: u8) -> Res<String> {
+        let ext = output.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+        let mp4 = matches!(ext.as_str(), "mp4" | "mov" | "m4v");
+        let v = &m.video;
+        let mut inputs: Vec<String> = vec![];
+        let source = quote(&m.path.to_string_lossy());
+        if piped {
+            inputs.push("-f yuv4mpegpipe -i -".into());
+            // The script starts at the first picture, the file maybe earlier.
+            let offset = if v.offset.abs() > 0.001 { format!("-itsoffset {:.3} ", -v.offset) } else { String::new() };
+            inputs.push(format!("{offset}-i {source}"));
+        } else {
+            inputs.push(format!("-i {source}"));
+        }
+        let main = piped as usize;
+        let picture = if piped { "0:v:0".to_string() } else { format!("0:{}", v.index) };
+        let mut o: Vec<String> = vec![];
+        let mut burn = None;
+        for (i, t) in self.all_tracks(SUBS).into_iter().enumerate() {
+            if self.get(MAIN, "subtitleHandling") != "ignore" && self.on(SUBS, &format!("s{i}.use")) && self.on(SUBS, &format!("s{i}.burn")) && burn.replace((i, t)).is_some() {
+                return Err("Só uma legenda pode ser queimada na imagem".into());
+            }
+        }
+
+        let encoder = self.encoder();
+        if let Some(encoder) = encoder {
+            let model = self.codec_model().ok_or("Codec desconhecido")?;
+            let mut vf: Vec<String> = vec![];
+            if piped {
+                let names = ["range", "colorspace", "color_primaries", "color_trc"];
+                let set: Vec<String> = names.iter().zip(&v.color).filter(|(_, c)| !c.is_empty()).map(|(n, c)| format!("{n}={c}")).collect();
+                if !set.is_empty() {
+                    vf.push(format!("setparams={}", set.join(":")));
+                }
+            }
+            if let Some(t) = self.given(FILTER, "changeFps") {
+                let (n, d) = rate(t)?;
+                vf.push(format!("fps={n}/{d}"));
+            }
+            if let Some(t) = self.given(FILTER, "ffmpegFilter") {
+                vf.push(t.into());
+            }
+            let par = self.shape(m)?.2;
+            // The default limit of 100 would round the ratio.
+            vf.push(format!("setsar=sar={}/{}:max=1000000", par.0, par.1));
+            match &burn {
+                Some((_, t)) if matches!(t.codec.as_str(), "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle") => {
+                    let input = if t.external { inputs.push(format!("-i {}", quote(&t.file.to_string_lossy()))); inputs.len() - 1 } else { main };
+                    let graph = format!("[{picture}]{}[v];[v][{input}:{}]overlay=eof_action=pass[o]", vf.join(","), t.index);
+                    o.push(format!("-filter_complex {} -map '[o]'", quote(&graph)));
+                }
+                other => {
+                    if let Some((_, t)) = other {
+                        let same = if t.external { &self.extra_subs } else { &m.subs };
+                        let nth = same.iter().filter(|s| s.file == t.file).position(|s| s.index == t.index).unwrap_or(0);
+                        vf.push(format!("subtitles=filename={}:si={nth}", filter_text(&t.file.to_string_lossy())));
+                    }
+                    o.push(format!("-map {picture} -vf {}", quote(&vf.join(","))));
+                }
+            }
+            o.push(format!("-c:v:0 {encoder}"));
+            let value = |n: &str| self.get(model, n);
+            if value("pix_fmt") != "automático" {
+                o.push(format!("-pix_fmt:v:0 {}", value("pix_fmt")));
+            } else if encoder.ends_with("_nvenc") {
+                // FFmpeg would pick 4:2:2, which only the newest cards encode.
+                o.push(format!("-pix_fmt:v:0 {}", if v.deep && encoder != "h264_nvenc" { "p010le" } else { "yuv420p" }));
+            }
+            for f in &self.models[model] {
+                let own = matches!(f.name.as_str(), "pix_fmt" | "twoPass" | "extra");
+                if !own && !f.value.is_empty() && self.defaults[&format!("{model}/{}", f.name)] != f.value {
+                    let name = if f.name == "b:v" { "b" } else { &f.name };
+                    o.push(format!("-{name}:v:0 {}", quote(&f.value)));
+                }
+            }
+            if matches!(encoder, "libvpx-vp9" | "libaom-av1") && value("b:v").is_empty() {
+                o.push("-b:v:0 0".into());
+            }
+            if matches!(encoder, "libx265" | "hevc_nvenc") && mp4 {
+                o.push("-tag:v:0 hvc1".into());
+            }
+            if !value("extra").is_empty() {
+                // Runs in a shell: only plain words, no operators.
+                let words = shell_words(value("extra"))?;
+                o.extend(words.iter().map(|w| quote(w)));
+            }
+            if pass > 0 {
+                if value("b:v").is_empty() {
+                    return Err("Duas passagens pedem uma taxa de bits".into());
+                }
+                o.push(format!("-pass {pass} -passlogfile {}", quote(&dir.join("passagem").to_string_lossy())));
+            }
+        } else {
+            if burn.is_some() {
+                return Err("Para queimar a legenda, o vídeo precisa ser convertido".into());
+            }
+            o.push(format!("-map {picture} -c:v:0 copy"));
+        }
+
+        if pass == 1 {
+            o.push("-an -sn -f null /dev/null".into());
+        } else {
+            self.other_streams(m, &ext, dir, main, piped, burn.map(|b| b.0), &mut inputs, &mut o)?;
+            if mp4 {
+                o.push("-movflags +faststart".into());
+            }
+            o.push(quote(&format!("file:{}", output.display())));
+        }
+        let ffmpeg = format!("ffmpeg -hide_banner -nostdin -nostats -y -v level+info -progress progresso {} {}", inputs.join(" "), o.join(" "));
+        if !piped {
+            return Ok(ffmpeg);
+        }
+        let env: Vec<String> = runtime_env().iter().map(|(k, v)| format!("{k}={}", quote(v))).collect();
+        let vspipe = runtime().join("lib/python3.14/site-packages/vapoursynth/vspipe");
+        // The pipe hands over the whole chain, so -nostdin must not cut it off.
+        Ok(format!("env {} {} -c y4m script.vpy - | {}", env.join(" "), quote(&vspipe.to_string_lossy()), ffmpeg.replace(" -nostdin", "")))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn other_streams(&self, m: &Media, ext: &str, dir: &Path, main: usize, piped: bool, burned: Option<usize>, inputs: &mut Vec<String>, o: &mut Vec<String>) -> Res<()> {
+        let mp4 = matches!(ext, "mp4" | "mov" | "m4v");
+        let cuts = if piped { parse_cuts(self.get(FILTER, "cuts"))? } else { vec![] };
+        let fps = m.video.fps.0 as f64 / m.video.fps.1.max(1) as f64;
+        let meta = |o: &mut Vec<String>, at: &str, key: &str, value: &str| {
+            if !value.is_empty() {
+                o.push(format!("-metadata{at} {}", quote(&format!("{key}={value}"))));
+            }
+        };
+        let mut place = |t: &Track, delay: &str| -> Res<usize> {
+            let ms = if delay.is_empty() { 0.0 } else { delay.parse::<f64>().map_err(|_| format!("Atraso inválido: {delay}"))? };
+            if !t.external && ms == 0.0 {
+                return Ok(main);
+            }
+            let base = if t.external || !piped { 0.0 } else { m.video.offset };
+            inputs.push(format!("-itsoffset {:.3} -i {}", ms / 1000.0 - base, quote(&t.file.to_string_lossy())));
+            Ok(inputs.len() - 1)
+        };
+
+        let handling = self.get(MAIN, "audioHandling");
+        let mut n = 0;
+        for (i, t) in self.all_tracks(AUDIO).iter().enumerate() {
+            let get = |s: &str| self.get(AUDIO, &format!("a{i}.{s}"));
+            if handling == "ignore" || get("use") != "true" {
+                continue;
+            }
+            let (codec, bitrate) = match handling {
+                "convert all" => (self.get(AUDIO, "codecAll"), if get("bitrate").is_empty() { self.get(AUDIO, "bitrateAll") } else { get("bitrate") }),
+                "custom" => (get("codec"), get("bitrate")),
+                _ => ("copy", ""),
+            };
+            let mut af: Vec<String> = vec![];
+            if !cuts.is_empty() {
+                let parts: Vec<String> = cuts.iter().map(|(a, b)| format!("between(t,{:.6},{:.6})", *a as f64 / fps, (*b + 1) as f64 / fps)).collect();
+                af.push(format!("aselect='{}',asetpts=N/SR/TB", parts.join("+")));
+            }
+            for (field, filter) in [("gain", "volume"), ("tempo", "atempo")] {
+                if !get(field).is_empty() {
+                    let x: f64 = get(field).parse().map_err(|_| format!("Número inválido na faixa {}: {}", i + 1, get(field)))?;
+                    af.push(format!("{filter}={x}{}", if field == "gain" { "dB" } else { "" }));
+                }
+            }
+            if get("normalize") == "true" {
+                af.push("loudnorm".into());
+            }
+            if !get("filter").is_empty() {
+                af.push(get("filter").into());
+            }
+            if codec == "copy" && (!af.is_empty() || !get("channels").is_empty() || !get("rate").is_empty()) {
+                return Err(format!("A faixa de áudio {} tem cortes ou ajustes que exigem conversão. Em Audio, use \"convert all\" ou \"custom\" com um codec.", i + 1));
+            }
+            let input = place(t, get("delay"))?;
+            o.push(format!("-map {input}:{} -c:a:{n} {codec}", t.index));
+            if codec != "copy" {
+                if codec == "libopus" {
+                    // Its encoder refuses the "side" variants of 5.1.
+                    af.push("aformat=channel_layouts=7.1|5.1|stereo|mono".into());
+                }
+                if codec == "dca" {
+                    o.push("-strict -2".into());
+                }
+                let lossless = matches!(codec, "flac" | "alac") || codec.starts_with("pcm");
+                for (flag, value) in [("b", if lossless { "" } else { bitrate }), ("ac", get("channels")), ("ar", get("rate"))] {
+                    if !value.is_empty() {
+                        o.push(format!("-{flag}:a:{n} {}", quote(value)));
+                    }
+                }
+                if !af.is_empty() {
+                    o.push(format!("-filter:a:{n} {}", quote(&af.join(","))));
+                }
+            }
+            meta(o, &format!(":s:a:{n}"), "language", get("lang"));
+            meta(o, &format!(":s:a:{n}"), "title", get("title"));
+            o.push(format!("-disposition:a:{n} {}", if get("default") == "true" { "default" } else { "0" }));
+            n += 1;
+        }
+
+        let mut n = 0;
+        for (i, t) in self.all_tracks(SUBS).iter().enumerate() {
+            let get = |s: &str| self.get(SUBS, &format!("s{i}.{s}"));
+            if self.get(MAIN, "subtitleHandling") == "ignore" || get("use") != "true" || burned == Some(i) {
+                continue;
+            }
+            if !cuts.is_empty() {
+                return Err("Legendas não acompanham os cortes. Queime a legenda na imagem ou desligue-a.".into());
+            }
+            let image = matches!(t.codec.as_str(), "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle");
+            let codec = match ext {
+                "mkv" if t.codec == "mov_text" => "srt",
+                "mkv" => "copy",
+                "webm" if !image => "webvtt",
+                _ if mp4 && !image => "mov_text",
+                _ if mp4 && t.codec == "dvd_subtitle" => "copy",
+                _ => return Err(format!("A legenda {} ({}) não cabe em {ext}. Desligue-a, queime-a na imagem ou use MKV.", i + 1, t.codec)),
+            };
+            let input = place(t, get("delay"))?;
+            o.push(format!("-map {input}:{} -c:s:{n} {codec}", t.index));
+            meta(o, &format!(":s:s:{n}"), "language", get("lang"));
+            meta(o, &format!(":s:s:{n}"), "title", get("title"));
+            let flags: Vec<&str> = ["default", "forced"].into_iter().filter(|f| get(f) == "true").collect();
+            o.push(format!("-disposition:s:{n} {}", if flags.is_empty() { "0".into() } else { flags.join("+") }));
+            n += 1;
+        }
+
+        let mut attached = 0;
+        if ext == "mkv" && self.on(MAIN, "attachments") && m.attachments > 0 {
+            o.push(format!("-map {main}:t -c:t copy"));
+            attached = m.attachments;
+        }
+        if let Some(cover) = self.given(TAGS, "cover") {
+            if !Path::new(cover).is_file() {
+                return Err(format!("Não achei a capa {cover}"));
+            }
+            let png = cover.to_lowercase().ends_with(".png");
+            if ext == "mkv" {
+                let (kind, name) = if png { ("image/png", "cover.png") } else { ("image/jpeg", "cover.jpg") };
+                o.push(format!("-attach {} -metadata:s:t:{attached} mimetype={kind} -metadata:s:t:{attached} filename={name}", quote(cover)));
+            } else if mp4 {
+                inputs.push(format!("-i {}", quote(cover)));
+                o.push(format!("-map {}:0 -c:v:1 copy -disposition:v:1 attached_pic", inputs.len() - 1));
+            } else {
+                return Err(format!("{ext} não aceita imagem de capa"));
+            }
+        }
+        // Times in the list are those of the whole file.
+        let chapters = if self.get(MAIN, "chapterHandling") == "ignore" || !cuts.is_empty() { "" } else { self.get(CHAPTERS, "chapters") };
+        if chapters.is_empty() {
+            o.push("-map_chapters -1".into());
+        } else {
+            fs::write(dir.join("capitulos.txt"), chapter_file(chapters, m.duration)?).map_err(|e| e.to_string())?;
+            inputs.push("-f ffmetadata -i capitulos.txt".into());
+            o.push(format!("-map_chapters {}", inputs.len() - 1));
+        }
+        o.push(format!("-map_metadata {}", if self.get(MAIN, "tagHandling") == "ignore" { "-1".into() } else { main.to_string() }));
+        for f in &self.models[TAGS] {
+            match f.name.as_str() {
+                "cover" => {}
+                "videoTitle" => meta(o, ":s:v:0", "title", &f.value),
+                "videoLang" => meta(o, ":s:v:0", "language", &f.value),
+                "custom" => {
+                    for pair in f.value.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+                        let (k, v) = pair.split_once('=').ok_or(format!("Tag sem \"=\": {pair}"))?;
+                        meta(o, "", k.trim(), v.trim());
+                    }
+                }
+                name => meta(o, "", name, &f.value),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// "25", "23.976" or "24000/1001".
+fn rate(t: &str) -> Res<(u64, u64)> {
+    let bad = || format!("Taxa de quadros inválida: {t}");
+    let (n, d) = match t.split_once('/') {
+        Some((n, d)) => (n.trim().parse().map_err(|_| bad())?, d.trim().parse().map_err(|_| bad())?),
+        None => {
+            let x: f64 = t.replace(',', ".").parse().map_err(|_| bad())?;
+            let ntsc = (x * 1.001).round();
+            // 23.976 means 24000/1001.
+            if (ntsc / 1.001 - x).abs() < 0.001 && (x - x.round()).abs() > 0.001 { (ntsc as u64 * 1000, 1001) } else { ((x * 1000.0).round() as u64, 1000) }
+        }
+    };
+    if n == 0 || d == 0 { Err(bad()) } else { Ok((n, d)) }
+}
+
+/// Splits like a shell, quotes included, so that every word can be quoted again.
+fn shell_words(s: &str) -> Res<Vec<String>> {
+    let (mut words, mut word, mut open, mut any) = (vec![], String::new(), None, false);
+    for c in s.chars() {
+        match (open, c) {
+            (Some(q), c) if c == q => open = None,
+            (None, '\'' | '"') => (open, any) = (Some(c), true),
+            (None, c) if c.is_whitespace() => {
+                if any {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            _ => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    if open.is_some() { Err("Aspas sem par nos argumentos livres".into()) } else { Ok(words) }
+}
+
+/// A file name inside a filter graph: once for the option, once for the graph.
+fn filter_text(s: &str) -> String {
+    let option: String = s.chars().flat_map(|c| if "\\':".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+    option.chars().flat_map(|c| if "\\'[],;".contains(c) { vec!['\\', c] } else { vec![c] }).collect()
+}
+
+fn check(f: &Field, value: &str) -> Res<()> {
+    let ok = match f.kind {
+        Kind::Bool => matches!(value, "true" | "false"),
+        Kind::List => f.elements.iter().any(|e| e == value),
+        Kind::Int => value.parse::<i64>().is_ok_and(|n| (f.min..=f.max).contains(&(n as f64))),
+        Kind::Float => value.parse::<f64>().is_ok_and(|n| (f.min..=f.max).contains(&n)),
+        Kind::Text => !value.contains(['\n', '\0']),
+    };
+    if ok { Ok(()) } else { Err(format!("{}: valor recusado ({value})", f.label)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoder_help_becomes_options() {
+        let help = "Encoder x:\n    Supported pixel formats: yuv420p yuv422p10le\nx AVOptions:\n\
+                    \x20 -crf               <float>      E..V....... Quality (from -1 to FLT_MAX) (default -1)\n\
+                    \x20 -coder             <int>        E..V....... Coder (from -2 to 2) (default rice)\n\
+                    \x20    rice            0            E..V....... Golomb rice\n\
+                    \x20    ac              1            E..V.......\n\
+                    \x20 -preset            <string>     E..V....... Preset (default \"medium\")\n";
+        let (o, pix) = parse_help(help);
+        assert_eq!(pix, ["yuv420p", "yuv422p10le"]);
+        assert_eq!((o[0].name.as_str(), o[0].min, o[0].max, o[0].default.as_str()), ("crf", -1.0, f64::MAX, "-1"));
+        assert_eq!((o[1].default.as_str(), o[1].values.join(" ")), ("rice", "rice ac".into()));
+        assert_eq!(o[2].default, "medium");
+    }
+
+    #[test]
+    fn picture_keeps_its_proportions() {
+        // 720x480 at 8:9 shows as 640x480.
+        assert_eq!(geometry((720, 480), (8, 9), None, None, true), (640, 480, (1, 1)));
+        assert_eq!(geometry((720, 480), (8, 9), Some(1440), None, true), (1440, 1080, (1, 1)));
+        assert_eq!(geometry((910, 526), (852, 1000), None, None, false), (910, 526, (852, 1000)));
+        assert_eq!(geometry((720, 480), (8, 9), Some(640), Some(480), false), (640, 480, (1, 1)));
+    }
+
+    /// The filters are described first because that also writes motor.py, which the script imports.
+    #[test]
+    #[ignore]
+    fn gpu_expressions_match() {
+        filters().unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/test_motor.py");
+        let mut c = boxed(40, 0);
+        c.arg("env").args(runtime_env().iter().map(|(k, v)| format!("{k}={v}"))).arg(format!("PYTHONPATH={}", data_dir().display()));
+        let out = c.arg(runtime().join("bin/python3.14")).arg(script).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Needs FFmpeg and the runtime: `cargo test -- --ignored`. Uses the queue and settings under $HOME.
+    #[test]
+    #[ignore]
+    fn converts_real_files() {
+        let dir = std::env::temp_dir().join("transmuta-teste");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("it's [a] clip.mkv");
+        // Interlaced, 10 bits, odd pixel shape, two languages, a subtitle and a chapter.
+        fs::write(dir.join("s.srt"), "1\n00:00:00,200 --> 00:00:01,500\nHello\n").unwrap();
+        fs::write(dir.join("c.txt"), ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=2000\ntitle=Two\n").unwrap();
+        let made = Command::new("ffmpeg")
+            .current_dir(&dir)
+            .args("-v error -f lavfi -i testsrc2=s=720x480:r=60000/1001:d=2 -f lavfi -i sine=440:d=2 -i s.srt -i c.txt -map 0 -map 1 -map 1 -map 2 -map_chapters 3 -vf format=yuv422p10le,interlace,setsar=852/1000:max=10000 -c:v ffv1 -c:a flac -metadata:s:a:0 language=jpn -metadata:s:a:1 language=por -attach s.srt -metadata:s:t mimetype=text/plain".split(' '))
+            .arg(&clip)
+            .status();
+        assert!(made.unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut n = Native::new(Out { tx, ctx: Default::default() }).unwrap();
+        n.load(&clip, 0).unwrap();
+        let v = n.media.as_ref().unwrap().video.clone();
+        assert_eq!((v.par, v.scan, n.get(FILTER, "vsUseQTGMC")), ((213, 250), "tff", "true"));
+        let convert = |n: &mut Native, name: &str, set: &[(&str, &str, &str)]| {
+            n.set(MAIN, "output", &dir.join(name).to_string_lossy()).unwrap();
+            for (m, f, v) in set {
+                n.set(m, f, v).unwrap();
+            }
+            n.add(false).unwrap();
+            let id = queue::runs().last().unwrap().id.clone();
+            fs::write(data_dir().join("fila").join(&id).join("ir"), "").unwrap();
+            queue::work().unwrap();
+            let run = queue::runs().into_iter().find(|r| r.id == id).unwrap();
+            let log = fs::read_to_string(data_dir().join("fila").join(&id).join("log")).unwrap_or_default();
+            assert_eq!(run.state, "FINISHED", "{name}: {log}\n{}", run.jobs[0].command);
+            queue::act("remove", &id).unwrap();
+            let m = read_media(Path::new(&run.output), 0).unwrap();
+            let s = probe(&["-show_streams", "-show_chapters"], Path::new(&run.output)).unwrap();
+            (m, s)
+        };
+        let (m, s) = convert(&mut n, "a.mkv", &[(MAIN, "videoHandling", "FFV1")]);
+        assert_eq!((m.video.par, m.video.scan, s["streams"][0]["pix_fmt"].as_str()), ((213, 250), "progressivo", Some("yuv422p10le")));
+        assert_eq!((m.audio.len(), m.subs.len(), m.attachments, m.audio[1].lang.as_str(), m.audio[0].codec.as_str()), (2, 1, 1, "por", "flac"));
+        assert!(m.chapters.contains("Two") && (m.duration - 2.0).abs() < 0.1);
+        let sound = [(MAIN, "videoHandling", "x265"), (MAIN, "audioHandling", "convert all"), (AUDIO, "a1.use", "false"), (AUDIO, "a0.delay", "250"), (FILTER, "squarePixels", "true"), (FILTER, "cropTop", "8")];
+        let (m, _) = convert(&mut n, "b.mp4", &sound);
+        assert_eq!((m.video.par, m.audio.len(), m.audio[0].codec.as_str(), m.subs[0].codec.as_str()), ((1, 1), 1, "aac", "mov_text"));
+        assert_eq!((m.video.width, m.video.height), (614, 472));
+        let cut = [(MAIN, "videoHandling", "x264"), (FILTER, "cuts", "0-9; 30-39"), (SUBS, "s0.burn", "true"), ("x264Model", "b:v", "1M"), ("x264Model", "twoPass", "true"), (FILTER, "vsUsestd.BoxBlur", "true"), (FILTER, "vsstd.BoxBlur:hradius", "2")];
+        let (m, _) = convert(&mut n, "c.mkv", &cut);
+        assert!((m.duration - 20.0 * 1001.0 / 30000.0).abs() < 0.1, "{}", m.duration);
+        assert_eq!(m.subs.len(), 0);
+        for (codec, _) in n.codecs.clone() {
+            // The driver may be missing.
+            if !codec.starts_with("NVEnc") {
+                let set = [(MAIN, "videoHandling", codec), (FILTER, "resizeWidth", "320"), (FILTER, "resizeHeight", "240"), (FILTER, "vsUseQTGMC", "false")];
+                convert(&mut n, &format!("{codec}.mkv"), &set);
+            }
+        }
+        drop(rx);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn typed_lists_are_read() {
+        assert_eq!(parse_cuts("0-99; 500-800"), Ok(vec![(0, 99), (500, 800)]));
+        assert!(parse_cuts("9-1").is_err() && parse_cuts("x").is_err());
+        assert_eq!((rate("23.976"), rate("25"), rate("30000/1001")), (Ok((24000, 1001)), Ok((25000, 1000)), Ok((30000, 1001))));
+        assert_eq!(shell_words("-a 'b c' \"\""), Ok(vec!["-a".into(), "b c".into(), String::new()]));
+        let c = chapter_file("1:00 B=2; 0:00 A", 90.0).unwrap();
+        assert!(c.contains("START=0\nEND=60000\ntitle=A\n") && c.contains("START=60000\nEND=90000\ntitle=B\\=2\n"));
+    }
+}

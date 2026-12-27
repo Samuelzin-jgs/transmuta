@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Transmuta
+Comment=Conversor de vídeo
+Exec=transmuta %f
+Icon=transmuta
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=transmuta

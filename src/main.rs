@@ -1,0 +1,1311 @@
+mod engine;
+mod model;
+mod native;
+mod problems;
+mod queue;
+
+use eframe::egui::{self, Align, Color32, ColorImage, Layout, RichText, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
+use engine::{Cmd, Dialog, Msg, Out};
+use model::*;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+const ACCENT: Color32 = Color32::from_rgb(232, 145, 70);
+const OK: Color32 = Color32::from_rgb(120, 190, 130);
+const BAD: Color32 = Color32::from_rgb(235, 110, 100);
+
+fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--fila") {
+        if let Err(e) = queue::work() {
+            eprintln!("{e}");
+        }
+        return Ok(());
+    }
+    let show = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        problems::save("Defeito do próprio Transmuta", &format!("{p}\n\nPILHA\n{}", std::backtrace::Backtrace::force_capture()));
+        show(p);
+    }));
+    let file = std::env::args_os().nth(1).map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Transmuta")
+            .with_app_id("transmuta")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/transmuta.png")).expect("ícone embutido"))
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([900.0, 560.0]),
+        ..Default::default()
+    };
+    eframe::run_native("transmuta", options, Box::new(|cc| Ok(Box::new(App::new(cc, file)))))
+}
+
+/// Pages of our own, opened from the "Tools" menu.
+const SEARCH: &str = "Procurar ajuste";
+const SCRIPT: &str = "Script";
+const ERRORS: &str = "Erros";
+
+struct App {
+    tx: Sender<Cmd>,
+    rx: Receiver<Msg>,
+    out: Out,
+    /// Our own engine, not the original Hybrid.
+    native: bool,
+    version: Option<String>,
+    fatal: Option<String>,
+    busy: Option<String>,
+    notice: Option<(bool, String)>,
+    dialog: Option<Dialog>,
+    /// Hybrid's tab bars, the main one first.
+    tabs: Vec<Vec<String>>,
+    tab: String,
+    /// Open sub-tab per tab path.
+    sub: HashMap<String, String>,
+    help: Option<(String, String)>,
+    show_help: bool,
+    show_preview: bool,
+    log: Vec<String>,
+    problems: Vec<problems::Problem>,
+    source: Option<Source>,
+    models: HashMap<String, Vec<Field>>,
+    requested: Vec<String>,
+    filters: Vec<Filter>,
+    /// Text being typed, per "model/field", until it is sent.
+    edits: HashMap<String, String>,
+    only_on: bool,
+    /// Fields of FilteringModel that belong to a filter card.
+    in_filter: Vec<bool>,
+    search: String,
+    all_model: String,
+    runs: Vec<Run>,
+    progress: Option<(f32, f32, String, String)>,
+    preview: Option<(TextureHandle, TextureHandle)>,
+    wipe: f32,
+    frame: u32,
+    script: String,
+    save_on_quit: bool,
+    ask_close: bool,
+    quitting: bool,
+    close_now: bool,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext, file: Option<PathBuf>) -> Self {
+        style(&cc.egui_ctx);
+        let (tx, worker_rx) = channel();
+        let (msg_tx, rx) = channel();
+        let out = Out { tx: msg_tx, ctx: cc.egui_ctx.clone() };
+        let worker_out = out.clone();
+        let native = !engine::original_flag().exists();
+        let run = if native { native::run } else { engine::run };
+        std::thread::spawn(move || run(worker_rx, worker_out));
+        if let Some(f) = file {
+            let _ = tx.send(Cmd::Load(f));
+        }
+        App {
+            tx,
+            rx,
+            out,
+            native,
+            version: None,
+            fatal: None,
+            busy: None,
+            notice: None,
+            dialog: None,
+            tabs: vec![],
+            tab: "Base".into(),
+            sub: HashMap::new(),
+            help: None,
+            show_help: true,
+            show_preview: true,
+            log: vec![],
+            problems: problems::load(),
+            source: None,
+            models: HashMap::new(),
+            requested: vec![],
+            filters: vec![],
+            edits: HashMap::new(),
+            only_on: false,
+            in_filter: vec![],
+            search: String::new(),
+            all_model: "MainTabModel".into(),
+            runs: vec![],
+            progress: None,
+            preview: None,
+            wipe: 0.5,
+            frame: 0,
+            script: String::new(),
+            save_on_quit: false,
+            ask_close: false,
+            quitting: false,
+            close_now: false,
+        }
+    }
+
+    fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+
+    /// For commands that use the settings: the button is drawn before the field that was being typed in,
+    /// so its text would only be sent after the command.
+    fn send_with_edits(&mut self, c: Cmd) {
+        for (key, value) in std::mem::take(&mut self.edits) {
+            if let Some((model, field)) = key.split_once('/')
+                && self.field(model, field).is_some_and(|f| f.value != value)
+            {
+                self.set(model, field, value);
+            }
+        }
+        self.send(c);
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Ready { version } => self.version = Some(version),
+                Msg::Fatal(e) => {
+                    self.fatal = Some(e);
+                    self.close_now |= self.quitting;
+                }
+                Msg::Busy(b) => self.busy = b,
+                Msg::Notice { error, text } => {
+                    if error {
+                        // Our own engine has written a fuller report by now.
+                        if !self.native {
+                            problems::save("Motor original", &text);
+                        }
+                        self.problems = problems::load();
+                    }
+                    self.notice = Some((error, text));
+                }
+                Msg::Source(s) => {
+                    self.frame = s.frames / 2;
+                    self.source = Some(s);
+                    self.preview = None;
+                }
+                Msg::Tabs(tabs) => {
+                    // Only the codec tab changes its name; stay on it.
+                    let main = &tabs[0];
+                    if !main.contains(&self.tab) && ![SEARCH, SCRIPT, ERRORS].contains(&self.tab.as_str()) {
+                        let codec = self.tabs.first().is_some_and(|old| old.get(1) == Some(&self.tab));
+                        self.tab = main[codec as usize].clone();
+                    }
+                    self.tabs = tabs;
+                    self.requested.clear();
+                    self.models.retain(|m, _| engine::FIXED.contains(&m.as_str()));
+                }
+                Msg::Log(lines) => {
+                    self.log.extend(lines);
+                    let extra = self.log.len().saturating_sub(5000);
+                    self.log.drain(..extra);
+                }
+                Msg::Model(name, fields) => {
+                    if name == "FilteringModel" {
+                        self.filters = group_filters(&fields);
+                        self.in_filter = vec![false; fields.len()];
+                        for f in &self.filters {
+                            for &i in f.basic.iter().chain(&f.advanced).chain([&f.switch]) {
+                                self.in_filter[i] = true;
+                            }
+                        }
+                    }
+                    self.models.insert(name, fields);
+                }
+                Msg::Jobs(r) => {
+                    if !r.iter().any(Run::active) {
+                        self.progress = None;
+                    }
+                    for new in &r {
+                        let old = self.runs.iter().find(|o| o.id == new.id);
+                        if old.is_some_and(|o| o.state != new.state) {
+                            match new.state.as_str() {
+                                "FINISHED" => self.notice = Some((false, format!("Pronto: {}", new.output))),
+                                "CRASHED" => {
+                                    let step = new.failed_step();
+                                    let t = format!("A conversão falhou na etapa \"{step}\": {}. Verifique se o contêiner aceita este codec.", new.output);
+                                    self.notice = Some((true, t));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.runs = r;
+                }
+                Msg::Progress { percent, fps, rest, app } => self.progress = Some((percent, fps, rest, app)),
+                Msg::Preview { before, after } => {
+                    let load = |n: &str, i: ColorImage| ctx.load_texture(n, i, egui::TextureOptions::LINEAR);
+                    self.preview = Some((load("before", before), load("after", after)));
+                }
+                Msg::Script(s) => self.script = s,
+                Msg::Dialog(d) => self.dialog = d,
+                Msg::Picked { output: false, path } => self.send(Cmd::Load(path)),
+                Msg::Picked { output: true, path } => self.set("MainTabModel", "output", path.to_string_lossy().into()),
+                Msg::Closed => self.close_now = true,
+            }
+        }
+    }
+
+    fn field(&self, model: &str, name: &str) -> Option<&Field> {
+        let list = self.models.get(model)?;
+        list.binary_search_by(|f| f.name.as_str().cmp(name)).ok().map(|i| &list[i])
+    }
+
+    fn main_value(&self, name: &str) -> String {
+        self.field("MainTabModel", name).map(|f| f.value.clone()).unwrap_or_default()
+    }
+
+    fn set(&mut self, model: &str, field: &str, value: String) {
+        // Shown at once; the engine's answer replaces it.
+        if let Some(f) = self.models.get_mut(model).and_then(|l| l.iter_mut().find(|f| f.name == field)) {
+            f.value = value.clone();
+        }
+        self.send(Cmd::Set { model: model.into(), field: field.into(), value });
+    }
+
+    fn need(&mut self, model: &str) {
+        if !self.models.contains_key(model) && !self.requested.iter().any(|m| m == model) {
+            self.requested.push(model.into());
+            self.send(Cmd::Model(model.into()));
+        }
+    }
+
+    /// One labelled row with the widget that fits the field.
+    fn row(&mut self, ui: &mut Ui, model: &str, name: &str, label: Option<&str>) {
+        ui.horizontal(|ui| self.cell(ui, model, name, label, true, true));
+    }
+
+    /// Fields that share a line in Hybrid share one here. `names` must be in Hybrid's order.
+    fn rows(&mut self, ui: &mut Ui, model: &str, names: &[String]) {
+        let fields: Vec<&Field> = names.iter().filter_map(|n| self.field(model, n)).filter(|f| f.shown()).collect();
+        let cells: Vec<(Option<usize>, String, String, f32)> = fields
+            .iter()
+            .map(|f| {
+                // Two "auto" next to each other say nothing; the names differ.
+                let twin = f.named && fields.iter().filter(|o| o.label == f.label).count() > 1;
+                let label = match f.name.as_str() {
+                    // The engine reports the "to" between two numbers as the label of both.
+                    "currentChapterStart" => "Chapter".into(),
+                    "currentChapterEnd" => "to".into(),
+                    "cropLeft" => "Crop Left".into(),
+                    n if twin => humanize(n),
+                    _ if f.named => f.label.clone(),
+                    _ => String::new(),
+                };
+                // A cell is one block, which egui would squeeze into the rest of the line instead of wrapping it.
+                let width = label.chars().count() as f32 * 7.5 + if f.kind == Kind::Bool { 32.0 } else { cell_width(f.kind) + 16.0 };
+                (f.pos.as_ref().map(|p| p.row), f.name.clone(), label, width)
+            })
+            .collect();
+        for line in cells.chunk_by(|a, b| a.0 == b.0) {
+            ui.horizontal_wrapped(|ui| {
+                for (i, (_, name, label, width)) in line.iter().enumerate() {
+                    // A label moves to the next line together with the values that follow it.
+                    let values = line[i + 1..].iter().take_while(|c| !label.is_empty() && c.2.is_empty());
+                    let unit = width + values.map(|c| c.3).sum::<f32>();
+                    if i > 0 && ui.available_size_before_wrap().x < unit {
+                        ui.end_row();
+                        ui.add_space(label_column(ui) + 8.0);
+                    }
+                    let label = if label.is_empty() && i == 0 { None } else { Some(label.as_str()) };
+                    self.cell(ui, model, name, label, i == 0, line.len() == 1);
+                }
+            });
+        }
+    }
+
+    /// `first`: starts a line, so its label gets the fixed column. `alone`: nothing follows on the line.
+    fn cell(&mut self, ui: &mut Ui, model: &str, name: &str, label: Option<&str>, first: bool, alone: bool) {
+        let Some(f) = self.field(model, name).cloned() else { return };
+        let text = label.unwrap_or(&f.label).to_string();
+        let column = label_column(ui);
+        let mut width = cell_width(f.kind);
+        if alone && matches!(f.kind, Kind::List | Kind::Text) {
+            width = (ui.max_rect().width() - column - 16.0).clamp(80.0, 220.0);
+        }
+        let mut new = None;
+        let r = ui.horizontal(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            if f.kind == Kind::Bool {
+                let mut on = f.value == "true";
+                let left = ui.cursor().left();
+                if ui.add_enabled(f.enabled, egui::Checkbox::new(&mut on, &text)).changed() {
+                    new = Some(on.to_string());
+                }
+                if first && !alone {
+                    ui.add_space((column - (ui.cursor().left() - left)).max(0.0));
+                }
+                return;
+            }
+            let color = if f.enabled { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+            let shown = egui::Label::new(RichText::new(&text).color(color)).truncate();
+            if first {
+                let (rect, _) = ui.allocate_exact_size(vec2(column, 24.0), Sense::hover());
+                ui.place(rect, |ui: &mut Ui| ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(shown)).inner);
+            } else if !text.is_empty() {
+                ui.label(RichText::new(&text).color(color));
+            }
+            ui.add_enabled_ui(f.enabled, |ui| new = widget(ui, model, &f, &mut self.edits, width));
+        });
+        if ui.rect_contains_pointer(r.response.rect) {
+            let full = f.pos.as_ref().map_or("", |p| &p.tip);
+            let tip = if full.is_empty() { f.tip.clone() } else { engine::plain(full) };
+            let help = (format!("{}  ({})", f.label, f.name), tip);
+            if self.help.as_ref() != Some(&help) {
+                self.help = Some(help);
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(v) = new {
+            self.set(model, name, v);
+        }
+    }
+
+    /// A framed group with Hybrid's title.
+    fn group(&mut self, ui: &mut Ui, model: &str, group: &str, names: &[String]) {
+        let title = group_title(group);
+        let first = names.first().and_then(|n| self.field(model, n));
+        // A group that can be switched off has its title on the check mark.
+        let checkable = first.is_some_and(|f| f.kind == Kind::Bool && f.label == title);
+        card(ui, if checkable { "" } else { &title }, |ui| self.rows(ui, model, names));
+    }
+
+    /// Fields that Hybrid shows directly on this tab: loose ones first, then the groups.
+    fn groups(&mut self, ui: &mut Ui, model: &str, names: Vec<String>) {
+        let mut groups: Vec<(String, Vec<String>)> = vec![(String::new(), vec![])];
+        for n in names {
+            let g = self.field(model, &n).and_then(|f| f.pos.as_ref()).map(|p| p.group.clone()).unwrap_or_default();
+            match groups.iter_mut().find(|(name, _)| *name == g) {
+                Some((_, list)) => list.push(n),
+                None => groups.push((g, vec![n])),
+            }
+        }
+        let loose = groups.remove(0).1;
+        self.rows(ui, model, &loose);
+        if groups.len() < 2 || ui.available_width() < 640.0 {
+            for (g, names) in groups {
+                self.group(ui, model, &g, &names);
+            }
+            return;
+        }
+        ui.columns(2, |cols| {
+            let mut used = [0, 0];
+            for (g, names) in groups {
+                let c = (used[1] < used[0]) as usize;
+                used[c] += names.len() + 2;
+                self.group(&mut cols[c], model, &g, &names);
+            }
+        });
+    }
+
+    /// Any of Hybrid's tabs, built from the engine's description of it.
+    fn page(&mut self, ui: &mut Ui, model: &str, path: Vec<String>, scrolled: bool) {
+        self.need(model);
+        let Some(fields) = self.models.get(model) else {
+            ui.spinner();
+            return;
+        };
+        let filtering = model == "FilteringModel";
+        let mut names = vec![];
+        let mut children: Vec<String> = vec![];
+        let mut child = |tab: &[String]| {
+            if tab.len() > path.len() && tab.starts_with(&path) && !children.contains(&tab[path.len()]) {
+                children.push(tab[path.len()].clone());
+            }
+        };
+        for (i, f) in fields.iter().enumerate() {
+            if !f.shown() || filtering && self.in_filter[i] {
+                continue;
+            }
+            if f.tab == path {
+                names.push((f.order(), f.name.clone()));
+            }
+            child(&f.tab);
+        }
+        let mut cards = vec![];
+        if filtering {
+            for (i, f) in self.filters.iter().enumerate() {
+                if f.tab == path {
+                    cards.push(i);
+                }
+                child(&f.tab);
+            }
+        }
+        names.sort();
+        let names: Vec<String> = names.into_iter().map(|n| n.1).collect();
+        // Hybrid has a tab set per filter engine (Vapoursynth, FFmpeg…). The fields of
+        // those not in the window report shortened paths; the first best matching bar is the real one.
+        let common = |bar: &Vec<String>| bar.iter().filter(|t| children.contains(t)).count();
+        if let Some(bar) = self.tabs.iter().rev().max_by_key(|bar| (common(bar), usize::MAX - bar.len())) {
+            children.sort_by_key(|c| bar.iter().position(|b| b == c));
+            children.retain(|c| bar.contains(c));
+        }
+        if !scrolled && (children.is_empty() || !names.is_empty()) {
+            return scroll(ui, |ui| self.page_body(ui, model, path, names, cards, children, true));
+        }
+        self.page_body(ui, model, path, names, cards, children, scrolled);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn page_body(&mut self, ui: &mut Ui, model: &str, mut path: Vec<String>, names: Vec<String>, cards: Vec<usize>, children: Vec<String>, scrolled: bool) {
+        self.groups(ui, model, names);
+        for i in cards {
+            self.filter(ui, i, false);
+        }
+        self.list_buttons(ui, model, &path);
+        if path == ["Jobs", "Queue"] {
+            self.queue(ui);
+        }
+        if path == ["Filtering", "Vapoursynth"] && self.filter_search(ui) {
+            return;
+        }
+        if children.is_empty() {
+            return;
+        }
+        let key = path.join("/");
+        let open = self.sub.get(&key).filter(|s| children.contains(s)).unwrap_or(&children[0]).clone();
+        let picked = tab_bar(ui, &children, &open, 13.0);
+        ui.add_space(4.0);
+        path.push(open);
+        self.page(ui, model, path, scrolled);
+        if let Some(p) = picked {
+            self.sub.insert(key, p);
+        }
+    }
+
+    /// The lists of Hybrid (audio, subtitles, chapters, tags) with their buttons.
+    fn list_buttons(&mut self, ui: &mut Ui, model: &str, path: &[String]) {
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let (list, buttons): (&str, &[(&str, &str)]) = match path[..] {
+            ["Audio", "Base"] => ("audioQueue", &[("addAudioPushButton", "Adicionar faixa"), ("removeAudioPushButton", "Remover")]),
+            ["Subtitle"] => ("subtitleQueue", &[("addExternalSubPushButton", "Adicionar legenda"), ("removeExternalSubPushButton", "Remover")]),
+            ["Chapter"] => (
+                "Chapters",
+                &[
+                    ("addChaptersManuallyPushButton", "Adicionar a cada X min"),
+                    ("removeAllPushButton", "Remover todos"),
+                    ("importFromVideoPushButton", "Importar do vídeo"),
+                ],
+            ),
+            ["Tags", "Streams"] => (
+                "taggingList",
+                &[
+                    ("addVideoTagPushButton", "Adicionar ao vídeo"),
+                    ("addAudioTagPushButton", "Adicionar ao áudio"),
+                    ("addSubtitleTagPushButton", "Adicionar à legenda"),
+                    ("removeTagPushButton", "Remover"),
+                ],
+            ),
+            ["Tags", "Container"] => ("taggingList", &[("addContainerTagPushButton", "Adicionar"), ("removeTagPushButton", "Remover")]),
+            _ => return,
+        };
+        let Some(value) = self.field(model, list).map(|f| f.value.replace(" :*: ", " · ")) else { return };
+        card(ui, "Lista", |ui| {
+            if list == "audioQueue" {
+                self.row(ui, model, "audioInput", Some("Arquivo de áudio"));
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (widget, text) in buttons {
+                    if ui.button(*text).clicked() {
+                        let (tab, sub) = (path[0].to_string(), path.get(1).filter(|_| path[0] == "Tags").map(|s| s.to_string()));
+                        self.notice = None;
+                        self.send_with_edits(Cmd::Click { tab, sub, widget, model: model.into() });
+                    }
+                }
+            });
+            let shown = if value.is_empty() { RichText::new("Vazia").weak() } else { RichText::new(value).monospace().small() };
+            ui.add(egui::Label::new(shown).wrap());
+        });
+    }
+
+    fn pick(&self, output: bool) {
+        let out = self.out.clone();
+        let current = PathBuf::from(self.main_value("output"));
+        std::thread::spawn(move || {
+            let mut d = rfd::FileDialog::new();
+            let picked = if output {
+                if let Some(dir) = current.parent().filter(|p| p.is_dir()) {
+                    d = d.set_directory(dir);
+                }
+                d.set_file_name(current.file_name().unwrap_or_default().to_string_lossy()).save_file()
+            } else {
+                d.set_title("Abrir vídeo").pick_file()
+            };
+            if let Some(path) = picked {
+                out.send(Msg::Picked { output, path });
+            }
+        });
+    }
+
+    fn menu(&mut self, ui: &mut Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("Transmuta", |ui| {
+                if ui.button("Abrir vídeo…").clicked() {
+                    self.pick(false);
+                }
+                if ui.button("Fechar").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Tools", |ui| {
+                if ui.button(SEARCH).clicked() {
+                    self.tab = SEARCH.into();
+                }
+                if ui.button("Script do Vapoursynth").clicked() {
+                    self.tab = SCRIPT.into();
+                    self.send_with_edits(Cmd::Script);
+                }
+                ui.separator();
+                let other = if self.native { "Usar o motor original (Hybrid)" } else { "Usar o motor próprio" };
+                if ui.button(other).clicked() {
+                    let flag = engine::original_flag();
+                    let done = if self.native {
+                        std::fs::create_dir_all(flag.parent().unwrap()).and_then(|_| std::fs::write(&flag, ""))
+                    } else {
+                        std::fs::remove_file(&flag)
+                    };
+                    self.notice = Some(match done {
+                        Ok(()) => (false, "Vale na próxima vez que o programa abrir.".into()),
+                        Err(e) => (true, e.to_string()),
+                    });
+                }
+            });
+            ui.menu_button("View", |ui| {
+                ui.checkbox(&mut self.show_preview, "Prévia");
+                ui.checkbox(&mut self.show_help, "Ajuda");
+            });
+            ui.menu_button("Defaults", |ui| {
+                ui.checkbox(&mut self.save_on_quit, "Lembrar ajustes ao fechar")
+                    .on_hover_text(if self.native {
+                        "Grava os ajustes atuais como padrão em ~/.config/transmuta."
+                    } else {
+                        "Grava os ajustes atuais como padrão em ~/.hybrid. O Hybrid original também passa a usá-los."
+                    });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{}{}", if self.native { "" } else { "Hybrid " }, self.version.as_deref().unwrap_or(""))).small().weak());
+            });
+        });
+    }
+
+    fn main_tabs(&mut self, ui: &mut Ui) {
+        let mut tabs = self.tabs.first().cloned().unwrap_or_default();
+        tabs.push(ERRORS.into());
+        if !tabs.contains(&self.tab) {
+            tabs.push(self.tab.clone());
+        }
+        if let Some(t) = tab_bar(ui, &tabs, &self.tab, 15.0) {
+            if t == ERRORS {
+                self.problems = problems::load();
+            }
+            self.tab = t;
+        }
+        ui.add_space(4.0);
+    }
+
+    fn active_filters(&self) -> Vec<usize> {
+        let Some(f) = self.models.get("FilteringModel") else { return vec![] };
+        (0..self.filters.len()).filter(|&i| f[self.filters[i].switch].value == "true").collect()
+    }
+
+    fn footer(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        if let Some((error, text)) = self.notice.clone() {
+            ui.horizontal(|ui| {
+                if ui.small_button("Fechar").clicked() {
+                    self.notice = None;
+                }
+                if error && self.tab != ERRORS && ui.small_button("Ver detalhes").clicked() {
+                    self.tab = ERRORS.into();
+                }
+                ui.add(egui::Label::new(RichText::new(text).color(if error { BAD } else { OK })).wrap());
+            });
+        }
+        if let Some((percent, fps, rest, app)) = &self.progress {
+            let mut t = format!("{app}  {percent:.0}%");
+            if *fps > 0.0 {
+                t += &format!("  ·  {fps:.1} quadros/s");
+            }
+            if !rest.is_empty() {
+                t += &format!("  ·  faltam {rest}");
+            }
+            ui.add(egui::ProgressBar::new(percent / 100.0).text(t).fill(ACCENT.gamma_multiply(0.55)));
+        } else if let Some(b) = &self.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(b);
+            });
+        }
+        let ready = self.source.is_some() && self.busy.is_none();
+        ui.spacing_mut().interact_size.y = 32.0;
+        ui.horizontal(|ui| {
+            self.container(ui);
+            ui.label("Salvar em");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let go = egui::Button::new(RichText::new("Converter").strong().color(Color32::BLACK)).fill(ACCENT);
+                if ui.add_enabled(ready, go.min_size(vec2(110.0, 32.0))).clicked() {
+                    self.notice = None;
+                    self.send_with_edits(Cmd::Add { start: true });
+                }
+                let queue = egui::Button::new("Só pôr na fila").min_size(vec2(110.0, 32.0));
+                if ui.add_enabled(ready, queue).clicked() {
+                    self.notice = None;
+                    self.send_with_edits(Cmd::Add { start: false });
+                }
+                if ui.add_enabled(self.version.is_some(), egui::Button::new("Escolher…")).clicked() {
+                    self.pick(true);
+                }
+                if let Some(f) = self.field("MainTabModel", "output").cloned()
+                    && let Some(v) = text_edit(ui, "MainTabModel", &f, &mut self.edits, ui.available_width())
+                {
+                    self.set("MainTabModel", "output", v);
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+
+    fn base(&mut self, ui: &mut Ui) {
+        const M: &str = "MainTabModel";
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Abrir vídeo…").clicked() {
+                    self.pick(false);
+                }
+                if let Some(f) = self.field(M, "input").cloned()
+                    && let Some(v) = text_edit(ui, M, &f, &mut self.edits, ui.available_width())
+                    && !v.is_empty()
+                {
+                    self.send(Cmd::Load(v.into()));
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let of = |group: &str| {
+            let mut l: Vec<_> = self.models[M].iter().filter(|f| f.pos.as_ref().is_some_and(|p| p.group == group)).collect();
+            l.sort_by_key(|f| f.order());
+            l.into_iter().map(|f| f.name.clone()).collect::<Vec<_>>()
+        };
+        let (streams, processing) = (of("groupBox_2"), of("handlingGroupBox"));
+        ui.columns(3, |cols| {
+            card(&mut cols[0], "Stream Selection", |ui| self.rows(ui, M, &streams));
+            card(&mut cols[1], "Processing", |ui| {
+                self.rows(ui, M, &processing);
+                let has_audio = self.source.as_ref().is_some_and(|s| !s.audio.is_empty());
+                if has_audio && self.main_value("audioHandling") == "ignore" {
+                    ui.label(RichText::new("O arquivo tem áudio, mas ele não vai para a saída.").color(ACCENT));
+                    if ui.button("Copiar todo o áudio").clicked() {
+                        self.set(M, "audioHandling", "passthrough all".into());
+                    }
+                }
+            });
+            if !self.native {
+                card(&mut cols[1], "", |ui| {
+                    for line in [&["taggingSupport", "subtitleSupport"][..], &["DVDSupport", "BluraySupport"], &["ImageSequence"]] {
+                        ui.horizontal(|ui| line.iter().for_each(|f| self.cell(ui, M, f, None, false, false)));
+                    }
+                });
+            }
+            card(&mut cols[2], "Video", |ui| match &self.source {
+                None => drop(ui.label(RichText::new("Abra um vídeo ou solte um arquivo na janela.").weak())),
+                Some(s) => {
+                    egui::Grid::new("source").spacing([16.0, 4.0]).show(ui, |ui| {
+                        for (k, v) in &s.video {
+                            ui.label(RichText::new(k).weak());
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
+                }
+            });
+            if let Some(s) = self.source.as_ref().filter(|s| !s.audio.is_empty()) {
+                card(&mut cols[2], "Audio", |ui| s.audio.iter().for_each(|a| drop(ui.label(a))));
+            }
+        });
+        ui.add_space(4.0);
+        card(ui, "", |ui| self.log(ui));
+    }
+
+    fn log(&self, ui: &mut Ui) {
+        let height = ui.text_style_height(&egui::TextStyle::Body);
+        egui::ScrollArea::vertical().auto_shrink(false).min_scrolled_height(80.0).stick_to_bottom(true).show_rows(ui, height, self.log.len(), |ui, range| {
+            for l in &self.log[range] {
+                ui.add(egui::Label::new(l.replace('\n', " ")).truncate());
+            }
+        });
+    }
+
+    fn errors(&mut self, ui: &mut Ui) {
+        if self.problems.is_empty() {
+            ui.label(RichText::new("Nenhum erro registrado.").weak());
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} registrados, o mais novo primeiro", self.problems.len())).weak());
+            if ui.button("Copiar o último").clicked() {
+                ui.ctx().copy_text(self.problems[0].full.clone());
+            }
+            if ui.button("Limpar a lista").on_hover_text("Apaga os relatórios de erro. Não mexe nos vídeos nem na fila.").clicked() {
+                problems::clear();
+                self.problems.clear();
+            }
+        });
+        scroll(ui, |ui| {
+            for (i, p) in self.problems.iter().enumerate() {
+                card(ui, "", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Copiar tudo").clicked() {
+                                ui.ctx().copy_text(p.full.clone());
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&p.title).strong()).truncate()));
+                        });
+                    });
+                    ui.add(egui::Label::new(RichText::new(&p.cause).color(BAD)).wrap().selectable(true));
+                    egui::CollapsingHeader::new("Detalhes").id_salt((&p.title, i)).default_open(i == 0).show(ui, |ui| {
+                        let detail = p.full.split_once("\n\n").map_or("", |d| d.1).trim_start();
+                        ui.add(egui::Label::new(RichText::new(detail).monospace().small()).wrap().selectable(true));
+                    });
+                });
+            }
+        });
+    }
+
+    /// The container follows the extension of the output file.
+    fn container(&mut self, ui: &mut Ui) {
+        let output = PathBuf::from(self.main_value("output"));
+        let Some(ext) = output.extension().map(|e| e.to_string_lossy().into_owned()) else { return };
+        ui.label("Contêiner");
+        egui::ComboBox::from_id_salt("container").width(70.0).selected_text(&ext).show_ui(ui, |ui| {
+            for e in ["mkv", "mp4", "mov", "webm", "avi", "m2ts", "ts"] {
+                if ui.selectable_label(e == ext, e).clicked() {
+                    self.set("MainTabModel", "output", output.with_extension(e).to_string_lossy().into());
+                }
+            }
+        });
+        if !self.native && self.main_value("videoHandling") == "ProRes" && ext != "mov" {
+            ui.label(RichText::new("→ MOV").color(ACCENT))
+                .on_hover_text("O Hybrid erra ao montar ProRes em outros contêineres, então a saída será MOV.");
+        }
+    }
+
+    /// Search across all filter tabs. True while its results replace the tabs.
+    fn filter_search(&mut self, ui: &mut Ui) -> bool {
+        let active = self.active_filters();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar em todos os filtros").desired_width(240.0));
+            ui.toggle_value(&mut self.only_on, format!("Só os ligados ({})", active.len()));
+        });
+        let needle = self.search.to_lowercase();
+        if needle.is_empty() && !self.only_on {
+            return false;
+        }
+        let hits: Vec<usize> = (0..self.filters.len())
+            .filter(|i| !self.only_on || active.contains(i))
+            .filter(|&i| self.filters[i].label.to_lowercase().contains(&needle))
+            .collect();
+        if hits.is_empty() {
+            ui.label(RichText::new("Nenhum filtro.").weak());
+        }
+        scroll(ui, |ui| hits.into_iter().for_each(|i| self.filter(ui, i, true)));
+        true
+    }
+
+    fn filter(&mut self, ui: &mut Ui, i: usize, searching: bool) {
+        const M: &str = "FilteringModel";
+        let f = &self.filters[i];
+        let switch = self.models[M][f.switch].clone();
+        let names = |list: &[usize]| list.iter().map(|&i| self.models[M][i].name.clone()).collect::<Vec<_>>();
+        let (label, category, basic, advanced) = (f.label.clone(), f.tab.get(2..).unwrap_or_default().join(" › "), names(&f.basic), names(&f.advanced));
+        let mut on = switch.value == "true";
+        let id = ui.make_persistent_id(&switch.name);
+        let mut opened = false;
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                let r = ui.add_enabled(switch.enabled, egui::Checkbox::new(&mut on, RichText::new(label).strong()));
+                if r.hovered() {
+                    self.help = Some((switch.name.clone(), switch.pos.as_ref().map(|p| engine::plain(&p.tip)).unwrap_or(switch.tip.clone())));
+                }
+                if r.changed() {
+                    opened = on;
+                    self.set(M, &switch.name, on.to_string());
+                }
+                if searching {
+                    ui.label(RichText::new(category).small().weak());
+                }
+            })
+            .body(|ui| {
+                self.rows(ui, M, &basic);
+                egui::CollapsingHeader::new("Avançado: máscara, região, mesclagem").id_salt((&switch.name, "adv")).show(ui, |ui| {
+                    let prefix = switch.name.replacen("Use", "", 1);
+                    for n in advanced {
+                        // Hybrid's own labels repeat here ("binarize" once per mask), the names do not.
+                        let label = humanize(n.strip_prefix(&prefix).unwrap_or(&n));
+                        self.row(ui, M, &n, Some(&label));
+                    }
+                });
+            });
+        if opened {
+            let mut s = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+            s.set_open(true);
+            s.store(ui.ctx());
+        }
+    }
+
+    fn all(&mut self, ui: &mut Ui) {
+        const LIMIT: usize = 150;
+        const MODELS: [(&str, &str); 28] = [
+            ("MainTabModel", "Principal"),
+            ("AudioModel", "Áudio"),
+            ("SubtitleModel", "Legendas"),
+            ("ChapterModel", "Capítulos"),
+            ("TagModel", "Tags"),
+            ("MuxingModel", "Contêiner"),
+            ("FilteringModel", "Filtros e imagem"),
+            ("JobManagerModel", "Fila"),
+            ("GlobalDataModel", "Geral e ferramentas"),
+            ("x264Model", "x264"),
+            ("x265Model", "x265"),
+            ("SvtAv1Model", "SVT-AV1"),
+            ("AomencModel", "aomenc"),
+            ("Rav1eModel", "rav1e"),
+            ("VPXModel", "VPX"),
+            ("VVCEncModel", "VVenC"),
+            ("NVEncModel", "NVEnc"),
+            ("FFNVEncModel", "NVEnc (FFmpeg)"),
+            ("ProResModel", "ProRes"),
+            ("DNxHDModel", "DNxHD"),
+            ("CFHDModel", "Cineform HD"),
+            ("FFV1Model", "FFV1"),
+            ("UTVideoModel", "UT Video"),
+            ("FFvHuffModel", "FFvHuff"),
+            ("KvazaarModel", "kvazaar"),
+            ("DivX265Model", "DivX265"),
+            ("xvidModel", "Xvid"),
+            ("PNGModel", "PNG"),
+        ];
+        let before = self.all_model.clone();
+        ui.horizontal(|ui| {
+            let shown = MODELS.iter().find(|m| m.0 == before).map_or(before.as_str(), |m| m.1);
+            egui::ComboBox::from_id_salt("model").width(200.0).height(500.0).selected_text(shown).show_ui(ui, |ui| {
+                for (m, label) in MODELS {
+                    ui.selectable_value(&mut self.all_model, m.into(), label);
+                }
+            });
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar por nome ou descrição").desired_width(300.0));
+        });
+        let model = self.all_model.clone();
+        self.need(&model);
+        let Some(fields) = self.models.get(&model) else {
+            ui.spinner();
+            return;
+        };
+        let needle = self.search.to_lowercase();
+        // Fields without a tab have no widget in Hybrid either: internal state, shown only when searched for.
+        let mut hits: Vec<(String, String)> = fields
+            .iter()
+            .filter(|f| {
+                if needle.is_empty() {
+                    return !f.tab.is_empty();
+                }
+                [&f.name, &f.label, &f.tip].iter().any(|t| t.to_lowercase().contains(&needle))
+            })
+            .map(|f| (f.tab.join(" › "), f.name.clone()))
+            .collect();
+        hits.sort();
+        let total = hits.len();
+        hits.truncate(LIMIT);
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let mut tab = None;
+            for (t, name) in hits {
+                if tab.as_ref() != Some(&t) {
+                    heading(ui, if t.is_empty() { "Internos" } else { &t });
+                    tab = Some(t);
+                }
+                self.row(ui, &model, &name, None);
+            }
+            if total > LIMIT {
+                ui.add_space(8.0);
+                ui.label(RichText::new(format!("Mostrando {LIMIT} de {total}. Use a busca para achar os outros.")).weak());
+            }
+        });
+    }
+
+    fn queue(&mut self, ui: &mut Ui) {
+        if self.runs.is_empty() {
+            ui.add_space(20.0);
+            ui.label(RichText::new("A fila está vazia.").weak());
+            return;
+        }
+        let mut action = None;
+        ui.vertical(|ui| {
+            for r in &self.runs {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let done = r.jobs.iter().filter(|j| j.state == "FINISHED").count();
+                        let (text, color) = match r.state.as_str() {
+                            "FINISHED" => ("Pronto".to_string(), OK),
+                            _ if r.active() => (format!("Etapa {} de {}", done + 1, r.jobs.len()), ACCENT),
+                            "CRASHED" => (format!("Falhou na etapa \"{}\"", r.failed_step()), BAD),
+                            _ if r.stopped() => ("Interrompido".into(), BAD),
+                            "WAITING" => ("Na fila".into(), ui.visuals().weak_text_color()),
+                            s => (s.to_string(), BAD),
+                        };
+                        ui.label(RichText::new(text).color(color).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Remover").on_hover_text("Tira da fila. Não apaga o arquivo de saída.").clicked() {
+                                action = Some(("remove", r.id.clone()));
+                            }
+                            if r.active() {
+                                if ui.button("Parar").clicked() {
+                                    action = Some(("stop", r.id.clone()));
+                                }
+                            } else if r.state != "FINISHED" && !r.stopped() && ui.add_enabled(!r.broken(), egui::Button::new("Iniciar")).clicked() {
+                                action = Some(("start", r.id.clone()));
+                            }
+                            ui.add(egui::Label::new(&r.output).truncate());
+                        });
+                    });
+                    if r.broken() && r.state != "FINISHED" {
+                        let t = "Job com o defeito do Hybrid em ProRes: a etapa final falharia. Remova e converta de novo.";
+                        ui.label(RichText::new(t).color(BAD));
+                    }
+                    egui::CollapsingHeader::new("Etapas").id_salt(&r.id).show(ui, |ui| {
+                        for j in &r.jobs {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&j.state).small().weak());
+                                ui.label(&j.kind);
+                            });
+                            ui.add(egui::Label::new(RichText::new(&j.command).monospace().small()).wrap());
+                        }
+                    });
+                });
+            }
+        });
+        if let Some((action, id)) = action {
+            self.send(Cmd::Job { action, id });
+        }
+    }
+
+    fn preview(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Prévia").strong());
+            let can = self.source.is_some() && self.busy.is_none();
+            if ui.add_enabled(can, egui::Button::new("Atualizar")).clicked() {
+                self.send_with_edits(Cmd::Preview { frame: self.frame });
+            }
+        });
+        let last = self.source.as_ref().map_or(0, |s| s.frames.saturating_sub(1));
+        if last > 0 {
+            ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(80.0);
+            if ui.add(egui::Slider::new(&mut self.frame, 0..=last).text("quadro")).drag_stopped() {
+                self.send_with_edits(Cmd::Preview { frame: self.frame });
+            }
+        }
+        let Some((before, after)) = &self.preview else {
+            ui.add_space(12.0);
+            ui.label(RichText::new("Compare o original com o resultado dos filtros em um quadro.").weak());
+            return;
+        };
+        let size = after.resolution_vec2();
+        let scale = (ui.available_width() / size.x).min((ui.available_height() - 30.0).max(60.0) / size.y);
+        let (rect, r) = ui.allocate_exact_size(size * scale, Sense::click_and_drag());
+        if let Some(p) = r.interact_pointer_pos() {
+            self.wipe = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        }
+        let x = rect.left() + rect.width() * self.wipe;
+        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let p = ui.painter();
+        p.image(after.id(), rect, uv, Color32::WHITE);
+        let left = egui::Rect::from_min_max(rect.min, pos2(x, rect.bottom()));
+        p.with_clip_rect(left).image(before.id(), rect, uv, Color32::WHITE);
+        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], (2.0, ACCENT));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Original").small().weak());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new("Resultado").small().weak()));
+        });
+    }
+
+    fn modals(&mut self, ctx: &egui::Context) {
+        if let Some(d) = self.dialog.clone() {
+            egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.heading(if d.title.is_empty() { "Hybrid" } else { &d.title });
+                ui.label(&d.text);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for b in &d.buttons {
+                        if ui.button(b).clicked() {
+                            engine::answer_dialog(d.id, Some(b.clone()), self.out.clone());
+                            self.dialog = None;
+                        }
+                    }
+                    if d.buttons.is_empty() && ui.button("Cancelar").clicked() {
+                        engine::answer_dialog(d.id, None, self.out.clone());
+                        self.dialog = None;
+                    }
+                });
+            });
+        }
+        if self.ask_close {
+            egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.heading("Há uma conversão em andamento");
+                ui.label("Ela pode continuar sem a janela. Ao abrir o Transmuta de novo, você volta a acompanhá-la.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Continuar em segundo plano").clicked() {
+                        self.close_now = true;
+                    }
+                    if ui.button("Parar e fechar").clicked() {
+                        for r in self.runs.iter().filter(|r| r.active()) {
+                            self.send(Cmd::Job { action: "stop", id: r.id.clone() });
+                        }
+                        self.quit();
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        self.ask_close = false;
+                    }
+                });
+            });
+        }
+    }
+
+    fn quit(&mut self) {
+        self.ask_close = false;
+        self.quitting = true;
+        self.send(Cmd::Quit { save: self.save_on_quit });
+    }
+
+    fn closing(&mut self, ctx: &egui::Context) {
+        if self.close_now {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if ctx.input(|i| i.viewport().close_requested()) && self.fatal.is_none() {
+            // A second click on the close button while the engine is busy closes the window anyway.
+            if self.quitting || self.ask_close {
+                return;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.runs.iter().any(Run::active) {
+                self.ask_close = true;
+            } else {
+                self.quit();
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.receive(&ctx);
+        self.closing(&ctx);
+        let waiting = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() * 0.38);
+                    add(ui);
+                });
+            });
+        };
+        if let Some(e) = &self.fatal {
+            return waiting(ui, &mut |ui| {
+                ui.heading("O motor não está disponível");
+                ui.label(e);
+            });
+        }
+        if self.version.is_none() || self.quitting {
+            let t = if self.quitting { "Fechando o motor…" } else { "Iniciando o motor…" };
+            return waiting(ui, &mut |ui| {
+                ui.spinner();
+                ui.label(t);
+            });
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(p) = dropped {
+            self.tab = "Base".into();
+            self.send(Cmd::Load(p));
+        }
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui));
+        let tab = self.tab.clone();
+        let preview = self.show_preview && !matches!(tab.as_str(), "Config" | "Jobs" | "Log" | SEARCH | SCRIPT | ERRORS);
+        if preview || self.show_help {
+            egui::Panel::right("side").default_size(320.0).min_size(240.0).show(ui, |ui| {
+                if self.show_help {
+                    egui::Panel::bottom("help").resizable(true).default_size(if preview { 260.0 } else { 600.0 }).min_size(160.0).show(ui, |ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Ajuda").strong());
+                        match &self.help {
+                            None => drop(ui.label(RichText::new("Passe o mouse sobre um ajuste para ver o que ele faz.").weak())),
+                            Some((title, text)) => {
+                                ui.label(RichText::new(title).color(ACCENT));
+                                scroll(ui, |ui| drop(ui.label(text)));
+                            }
+                        }
+                    });
+                }
+                if preview {
+                    self.preview(ui);
+                }
+            });
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            self.main_tabs(ui);
+            let model = match tab.as_str() {
+                "Base" => return self.base(ui),
+                "Log" => return self.log(ui),
+                SEARCH => return self.all(ui),
+                ERRORS => return self.errors(ui),
+                SCRIPT => {
+                    return scroll(ui, |ui| {
+                        if ui.button("Copiar").clicked() {
+                            ui.ctx().copy_text(self.script.clone());
+                        }
+                        ui.add(egui::Label::new(RichText::new(&self.script).monospace()).selectable(true));
+                    });
+                }
+                "Crop/Resize" | "Filtering" => "FilteringModel",
+                "Audio" => "AudioModel",
+                "Subtitle" => "SubtitleModel",
+                "Tags" => "TagModel",
+                "Chapter" => "ChapterModel",
+                "Config" => "GlobalDataModel",
+                "Jobs" => "JobManagerModel",
+                _ => match encoder_model(&self.main_value("videoHandling")) {
+                    Some(m) => m,
+                    None => return,
+                },
+            };
+            self.page(ui, model, vec![tab], false);
+        });
+        self.modals(&ctx);
+    }
+}
+
+fn scroll(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, add);
+}
+
+/// Returns the tab that was clicked.
+fn tab_bar(ui: &mut Ui, tabs: &[String], open: &str, size: f32) -> Option<String> {
+    let mut new = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for t in tabs {
+            if ui.add(egui::Button::selectable(t == open, RichText::new(t).size(size))).clicked() {
+                new = Some(t.clone());
+            }
+        }
+    });
+    new
+}
+
+fn card(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::group(ui.style()).fill(Color32::from_gray(31)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        // `Ui::columns` justifies: text would be stretched and buttons as wide as the column.
+        ui.vertical(|ui| {
+            if !title.is_empty() {
+                ui.label(RichText::new(title).strong());
+            }
+            add(ui);
+        });
+    });
+}
+
+/// The engine does not tell the titles, only the internal names.
+fn group_title(name: &str) -> String {
+    let known = match name {
+        "simpleGroupBox" => "General Settings",
+        "restrictionGroupBox" => "Restriction Settings",
+        "profilePresetFroupBox" => "Profile & Presets",
+        "croppingGroupBox" => "Picture Crop",
+        "resizeGroupBox" => "Picture Resize",
+        "expandGroupBox" => "Letterbox",
+        "parGroupBox" => "Pixel Aspect Ratio (PAR)",
+        "audioInputGroupBox" => "Audio Source",
+        "audioEncodingGroupBox" => "Audio Encoding Options",
+        "chapterGroupBox" => "Chapter Editor",
+        "matroskaPassthroughGroupBox" => "Matroska Settings",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.into();
+    }
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_').trim_end_matches("GroupBox");
+    if name == "groupBox" { String::new() } else { humanize(name) }
+}
+
+fn label_column(ui: &Ui) -> f32 {
+    (ui.max_rect().width() * 0.42).min(150.0)
+}
+
+fn cell_width(kind: Kind) -> f32 {
+    if matches!(kind, Kind::Int | Kind::Float) { 70.0 } else { 110.0 }
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(text).size(16.0).strong());
+    ui.add_space(2.0);
+}
+
+/// Returns the new value once the person has finished changing it.
+fn widget(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32) -> Option<String> {
+    match f.kind {
+        Kind::Bool => None, // Drawn with its label by `cell`.
+        Kind::List => {
+            let mut new = None;
+            egui::ComboBox::from_id_salt((model, &f.name)).width(width).truncate().selected_text(&f.value).show_ui(ui, |ui| {
+                for e in &f.elements {
+                    if ui.selectable_label(*e == f.value, e).clicked() && *e != f.value {
+                        new = Some(e.clone());
+                    }
+                }
+            });
+            new
+        }
+        Kind::Int | Kind::Float => {
+            let key = format!("{model}/{}", f.name);
+            let mut n: f64 = edits.get(&key).unwrap_or(&f.value).parse().unwrap_or(0.0);
+            let decimals = if f.kind == Kind::Int { 0 } else { 2 };
+            let drag = egui::DragValue::new(&mut n).range(f.min..=f.max).speed(f.step.max(0.01)).max_decimals(decimals);
+            let r = ui.add_sized([width, 24.0], drag);
+            if r.changed() {
+                edits.insert(key.clone(), n.to_string());
+            }
+            if r.dragged() || r.has_focus() {
+                return None;
+            }
+            edits.remove(&key).filter(|v| *v != f.value)
+        }
+        Kind::Text => text_edit(ui, model, f, edits, width),
+    }
+}
+
+fn text_edit(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32) -> Option<String> {
+    let key = format!("{model}/{}", f.name);
+    let mut s = edits.get(&key).unwrap_or(&f.value).clone();
+    let r = ui.add(egui::TextEdit::singleline(&mut s).id_salt(&key).desired_width(width).align(egui::Align2::LEFT_CENTER));
+    if r.changed() {
+        edits.insert(key.clone(), s);
+    }
+    if r.has_focus() { None } else { edits.remove(&key).filter(|v| *v != f.value) }
+}
+
+fn style(ctx: &egui::Context) {
+    // Neutral greys: a tinted interface would bias how the preview's colours look.
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        s.spacing.button_padding = Vec2::new(10.0, 5.0);
+        s.spacing.interact_size.y = 24.0;
+        s.visuals.panel_fill = Color32::from_gray(26);
+        s.visuals.extreme_bg_color = Color32::from_gray(16);
+        s.visuals.override_text_color = None;
+        s.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_gray(215);
+        s.visuals.selection.bg_fill = Color32::from_rgb(110, 68, 34);
+        s.visuals.hyperlink_color = ACCENT;
+    });
+}
