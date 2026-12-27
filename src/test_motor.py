@@ -1,4 +1,6 @@
 """Run by `cargo test -- --ignored`: the GPU expressions must give what akarin gives."""
+import json
+
 import motor
 from motor import core, vs
 
@@ -29,6 +31,29 @@ for f in motor.describe():
         except ValueError:
             default = low
         assert low <= default <= high and 0 < step <= high - low, (f["key"], p)
+filters = {f["key"]: f for f in motor.describe()}
+for f in filters.values():
+    for p in f["params"]:
+        assert p["label"] and len(p["tip"]) > 3, (f["key"], p)
+        # A slider that goes below 0 needs a reason: this one came from an end below 1.
+        assert not ("range" in p and p["range"][0] < 0 and p["range"][1] < 1), (f["key"], p)
+noise = core.grain.Add(core.std.BlankClip(format=vs.YUV420P8, width=352, height=256, length=8, color=(100, 120, 130)), var=20, uvar=10)
+noise = core.std.SetFrameProps(core.std.SetFieldBased(noise, 0), _Matrix=6)
+suggested = json.load(open(__file__.replace("test_motor.py", "presets.json"), encoding="utf-8"))
+motor.apply(noise, "neo_fft.FFT3D", {"bh": "25", "oh": "16"}).get_frame(0)
+about = dict(suggested["filters"])
+for key, f in about.items():
+    names = {p["name"] for p in filters[key]["params"]}
+    for args in ({}, *dict(f["presets"]).values()):
+        assert set(args) | set(f["main"]) <= names, (key, args)
+        for p in filters[key]["params"]:
+            if "range" in p and p["name"] in args:
+                assert p["range"][0] <= float(args[p["name"]]) <= p["range"][1], (key, p, args)
+        if key != "QTGMC":
+            source = core.std.SetFieldBased(noise, 2) if filters[key]["tab"] == "Deinterlacing" else noise
+            motor.apply(source, key, dict(args)).get_frame(3)
+for name, _, steps in suggested["recipes"]:
+    assert all(p in dict(about[key]["presets"]) for key, p in steps), name
 left = core.std.BlankClip(format=vs.YUV420P8, width=160, height=64, length=1, color=(100, 128, 128))
 edge = core.std.StackHorizontal([left, core.std.BlankClip(left, color=(200, 60, 60))])
 flip = lambda c: core.std.Transpose(c)

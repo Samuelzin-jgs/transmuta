@@ -14,6 +14,8 @@ enum Mode {
 
 pub struct Preview {
     pub detached: bool,
+    /// Follows every change of a setting by itself.
+    pub auto: bool,
     /// All three count the frames of the result: `times` as many as the source has.
     frames: u32,
     fps: f64,
@@ -77,6 +79,7 @@ impl Preview {
     pub fn new() -> Self {
         Preview {
             detached: false,
+            auto: true,
             frames: 0,
             fps: 0.0,
             frame: 0,
@@ -103,7 +106,7 @@ impl Preview {
 
     /// Another file.
     pub fn open(&mut self, frames: u32, fps: f64) {
-        *self = Preview { detached: self.detached, mode: self.mode, split: self.split, seconds: self.seconds, frames, fps, frame: frames / 2, ..Self::new() };
+        *self = Preview { detached: self.detached, auto: self.auto, mode: self.mode, split: self.split, seconds: self.seconds, frames, fps, frame: frames / 2, ..Self::new() };
     }
 
     pub fn received(&mut self, ctx: &egui::Context, frame: u32, pictures: [ColorImage; 2], pars: [f32; 2], times: u32) {
@@ -149,6 +152,11 @@ impl Preview {
             self.polled = Instant::now();
         }
         now
+    }
+
+    /// Shows the first picture of a new file without being asked.
+    pub fn begin(&mut self) {
+        self.wanted |= self.auto && self.frames > 0;
     }
 
     /// Renders the frame on screen again.
@@ -276,6 +284,7 @@ impl Preview {
             if ui.button("Update").on_hover_text("Renders this frame again with the current settings.").clicked() {
                 self.wanted = true;
             }
+            ui.checkbox(&mut self.auto, "Auto").on_hover_text("Updates by itself after every change. Turn it off if the filters are slow.");
             if ui.button("Fit").on_hover_text("Shows the whole picture. Zoom with the mouse wheel, move by dragging.").clicked() {
                 self.view = FIT;
             }

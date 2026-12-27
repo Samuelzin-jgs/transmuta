@@ -1,0 +1,39 @@
+{
+  "recipes": [
+    ["Video tape", "VHS, Hi8 and other tapes: calms noise in picture and colour, then sharpens a little.", [["vsdenoise.mc_degrain", "Medium"], ["vsdenoise.ccd", "Medium"], ["cas.CAS", "Light"]]],
+    ["DVD", "Removes light blocks and noise, keeps the detail.", [["vsdenoise.deblock_qed", "Light"], ["vsdenoise.mc_degrain", "Light"]]],
+    ["Old film", "Removes dust and grain and steadies the brightness.", [["despot.DeSpot", "Medium"], ["rdfl.ReduceFlicker", "Light"], ["vsdenoise.mc_degrain", "Medium"]]],
+    ["Animation", "Smooths colour bands and noise, and strengthens thin lines.", [["vsdenoise.mc_degrain", "Light"], ["vsrgtools.fast_line_darken", "Light"], ["vsdeband.placebo_deband", "Medium"]]],
+    ["Low-quality web video", "Repairs blocks, shimmer around edges and bands from strong compression.", [["vsdenoise.deblock_qed", "Strong"], ["vszip.MosquitoNR", "Medium"], ["vsdeband.placebo_deband", "Light"]]]
+  ],
+  "filters": [
+    ["QTGMC", {"about": "Turns interlaced video, from tapes, DVDs and television, into full frames. The best choice for removing comb lines.", "main": ["fps", "sharpen__strength", "denoise__mode"], "keep": ["fps"], "presets": [["Fast", {"preset": "Very Fast"}], ["Balanced", {}], ["Best", {"preset": "Slower"}]]}],
+    ["vsdenoise.mc_degrain", {"about": "Removes noise and grain by following the movement over several frames. Keeps detail very well.", "main": ["tr", "thsad"], "presets": [["Light", {"tr": "1", "thsad": "200"}], ["Medium", {"tr": "2", "thsad": "400"}], ["Strong", {"tr": "3", "thsad": "700"}]]}],
+    ["hqdn3d.Hqdn3d", {"about": "Fast noise removal, within the frame and over time. Softens a little.", "main": ["lum_spac", "chrom_spac", "lum_tmp", "chrom_tmp"], "presets": [["Light", {"lum_spac": "2", "chrom_spac": "1.5", "lum_tmp": "3", "chrom_tmp": "2.5"}], ["Medium", {"lum_spac": "4", "chrom_spac": "3", "lum_tmp": "6", "chrom_tmp": "4.5"}], ["Strong", {"lum_spac": "8", "chrom_spac": "6", "lum_tmp": "12", "chrom_tmp": "9"}]]}],
+    ["neo_fft.FFT3D", {"about": "Removes even noise, such as grain, by its frequencies.", "main": ["sigma", "bt", "sharpen"], "presets": [["Light", {"sigma": "1.5", "bt": "3"}], ["Medium", {"sigma": "3", "bt": "3"}], ["Strong", {"sigma": "6", "bt": "5"}]]}],
+    ["vsdenoise.ccd", {"about": "Removes coloured blotches and colour noise, typical of tapes and dark scenes. Does not touch the brightness.", "main": ["thr", "tr"], "presets": [["Light", {"thr": "3"}], ["Medium", {"thr": "6"}], ["Strong", {"thr": "12"}]]}],
+    ["vsdenoise.deblock_qed", {"about": "Hides the square blocks left by strong compression.", "main": ["quant"], "presets": [["Light", {"quant": "(18, 20)"}], ["Medium", {"quant": "(24, 26)"}], ["Strong", {"quant": "(34, 38)"}]]}],
+    ["vszip.MosquitoNR", {"about": "Removes the shimmer that compression leaves around edges and letters.", "main": ["strength", "restore"], "presets": [["Light", {"strength": "8"}], ["Medium", {"strength": "16"}], ["Strong", {"strength": "28"}]]}],
+    ["dedot.Dedot", {"about": "Removes crawling dots and rainbows of composite video, as from tapes and old consoles.", "main": ["luma_2d", "luma_t", "chroma_t1", "chroma_t2"], "presets": []}],
+    ["bifrost.Bifrost", {"about": "Removes rainbow colours that flicker on fine patterns.", "main": ["luma_thresh", "variation"], "presets": []}],
+    ["despot.DeSpot", {"about": "Removes dust, dirt and small spots that show for one frame.", "main": ["p1", "p2", "pwidth", "pheight"], "presets": [["Light", {"p1": "30", "p2": "15"}], ["Medium", {"p1": "20", "p2": "10"}], ["Strong", {"p1": "12", "p2": "6"}]]}],
+    ["descratch.DeScratch", {"about": "Removes long vertical scratches of old films.", "main": ["mindif", "maxwidth", "minlen"], "presets": [["Light", {"mindif": "8"}], ["Medium", {"mindif": "5"}], ["Strong", {"mindif": "3", "maxwidth": "5"}]]}],
+    ["rdfl.ReduceFlicker", {"about": "Calms brightness that flickers from frame to frame.", "main": ["strength", "aggressive"], "presets": [["Light", {"strength": "1"}], ["Medium", {"strength": "2"}], ["Strong", {"strength": "3", "aggressive": "1"}]]}],
+    ["cas.CAS", {"about": "Sharpens evenly without harsh outlines. A good first choice.", "main": ["sharpness"], "presets": [["Light", {"sharpness": "0.2"}], ["Medium", {"sharpness": "0.5"}], ["Strong", {"sharpness": "0.9"}]]}],
+    ["vsrgtools.fine_sharp", {"about": "Brings out fine detail and leaves strong edges alone.", "main": ["sstr", "xstr"], "presets": [["Light", {"sstr": "1"}], ["Medium", {"sstr": "2"}], ["Strong", {"sstr": "4"}]]}],
+    ["warp.AWarpSharp2", {"about": "Makes blurred edges narrower by pulling them together. Good for drawings and for blurred tapes.", "main": ["depth", "thresh", "blur"], "presets": [["Light", {"depth": "6"}], ["Medium", {"depth": "14"}], ["Strong", {"depth": "28"}]]}],
+    ["vsrgtools.fast_line_darken", {"about": "Darkens the thin outlines of drawings.", "main": ["strength", "thinning"], "presets": [["Light", {"strength": "24"}], ["Medium", {"strength": "48"}], ["Strong", {"strength": "96"}]]}],
+    ["vsdehalo.dehalo_alpha", {"about": "Removes bright and dark outlines around edges, left by sharpening or tapes.", "main": ["brightstr", "darkstr", "lowsens", "highsens"], "presets": [["Light", {"brightstr": "0.5"}], ["Medium", {"brightstr": "1"}], ["Strong", {"brightstr": "1", "darkstr": "0.6"}]]}],
+    ["vsdehalo.edge_cleaner", {"about": "Cleans dirt right beside edges.", "main": ["strength"], "presets": [["Light", {"strength": "4"}], ["Medium", {"strength": "7"}], ["Strong", {"strength": "10"}]]}],
+    ["vsdehalo.hq_dering", {"about": "Removes ringing, the faint waves beside edges.", "main": ["mthr", "mrad", "contra"], "presets": [["Light", {"mthr": "90"}], ["Medium", {"mthr": "60"}], ["Strong", {"mthr": "40", "mrad": "2"}]]}],
+    ["vsdeband.placebo_deband", {"about": "Smooths visible steps in skies and dark areas.", "main": ["thr", "radius", "grain"], "presets": [["Light", {"thr": "2"}], ["Medium", {"thr": "4"}], ["Strong", {"thr": "8", "iterations": "6"}]]}],
+    ["grain.Add", {"about": "Adds fine film grain. Hides bands and makes a smooth picture look natural.", "main": ["var", "uvar"], "presets": [["Light", {"var": "2"}], ["Medium", {"var": "6"}], ["Strong", {"var": "15"}]]}],
+    ["YCDelay", {"about": "Moves the colour back over the picture when it is shifted sideways, as on many tapes.", "main": ["horizontal", "vertical", "move"], "presets": []}],
+    ["autolevels.AutoLevels", {"about": "Stretches pale pictures between black and white by itself.", "main": ["filterRadius", "autogamma"], "presets": []}],
+    ["std.Levels", {"about": "Sets black, white and middle tones by hand.", "main": ["min_in", "max_in", "gamma"], "presets": []}],
+    ["bwdif.Bwdif", {"about": "Fast deinterlacer. Less clean than QTGMC, but many times faster.", "main": ["field"], "presets": []}],
+    ["vinverse.vinverse", {"about": "Removes faint comb lines left by a bad deinterlacing.", "main": ["sstr", "amnt"], "presets": []}],
+    ["vsdeinterlace.vfm", {"about": "For film shown on television (telecine): puts the original film frames back together. Follow it with VDecimate.", "main": ["mode", "cthresh"], "presets": []}],
+    ["vsdeinterlace.vdecimate", {"about": "Drops the repeated frame of each group of five, turning 29.97 into 23.976 frames per second.", "main": ["cycle", "dupthresh"], "presets": []}]
+  ]
+}

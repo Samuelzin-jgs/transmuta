@@ -4,6 +4,7 @@ mod native;
 mod preview;
 mod problems;
 mod queue;
+mod simple;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, Vec2, vec2};
 use engine::{Cmd, Dialog, Msg, Out};
@@ -12,6 +13,7 @@ use preview::Preview;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 const ACCENT: Color32 = Color32::from_rgb(232, 145, 70);
 const OK: Color32 = Color32::from_rgb(120, 190, 130);
@@ -91,10 +93,13 @@ struct App {
     /// Frames per second of the result, and whether that is certain.
     rate: Option<(f64, bool)>,
     preview: Preview,
+    /// When a setting that shows in the preview was last changed.
+    changed: Option<Instant>,
     script: String,
     save_on_quit: bool,
     ask_close: bool,
     credits: bool,
+    simple: simple::State,
     quitting: bool,
     close_now: bool,
 }
@@ -144,10 +149,12 @@ impl App {
             progress: None,
             rate: None,
             preview: Preview::new(),
+            changed: None,
             script: String::new(),
             save_on_quit: false,
             ask_close: false,
             credits: false,
+            simple: Default::default(),
             quitting: false,
             close_now: false,
         }
@@ -192,6 +199,7 @@ impl App {
                 }
                 Msg::Source(s) => {
                     self.preview.open(s.frames, s.fps);
+                    self.preview.begin();
                     self.source = Some(s);
                     self.notice = None;
                 }
@@ -266,12 +274,38 @@ impl App {
     }
 
     fn set(&mut self, model: &str, field: &str, value: String) {
+        let Some(old) = self.field(model, field) else { return };
+        let value = tidy(old, value);
+        if value == old.value {
+            return;
+        }
         // Shown at once; the engine's answer replaces it.
         if let Some(f) = self.models.get_mut(model).and_then(|l| l.iter_mut().find(|f| f.name == field)) {
             f.value = value.clone();
         }
         self.send(Cmd::Set { model: model.into(), field: field.into(), value });
-        if matches!(field, "inputParW" | "inputParH" | "outputPar" | "squarePixels" | "vsUseQTGMC" | "vsQTGMC:fps" | "vsQTGMC:preset" | "vsUseYCDelay") || field.starts_with("vsYCDelay:") {
+        if model == "FilteringModel" && field != "ffmpegFilter" && self.in_use(field) {
+            self.changed = Some(Instant::now());
+        }
+    }
+
+    /// False for the settings of a filter that is off.
+    fn in_use(&self, field: &str) -> bool {
+        let fields = &self.models["FilteringModel"];
+        let i = fields.iter().position(|f| f.name == field);
+        let owner = self.filters.iter().find(|f| f.basic.iter().chain(&f.advanced).any(|n| Some(*n) == i));
+        owner.is_none_or(|f| fields[f.switch].value == "true")
+    }
+
+    /// Renders the preview again shortly after the last change, not at every step of a slider or key.
+    fn follow_changes(&mut self, ctx: &egui::Context) {
+        const REST: Duration = Duration::from_millis(250);
+        let Some(at) = self.changed else { return };
+        if ctx.input(|i| i.pointer.any_down()) || at.elapsed() < REST {
+            return ctx.request_repaint_after(REST);
+        }
+        self.changed = None;
+        if self.preview.auto {
             self.preview.refresh();
         }
     }
@@ -643,8 +677,10 @@ impl App {
                 if ui.small_button("Close").clicked() {
                     self.notice = None;
                 }
-                if error && self.tab != ERRORS && ui.small_button("Show details").clicked() {
+                let open = if self.classic() { self.tab == ERRORS } else { self.simple.page == ERRORS };
+                if error && !open && ui.small_button("Show details").clicked() {
                     self.tab = ERRORS.into();
+                    self.simple.page = ERRORS;
                 }
                 ui.add(egui::Label::new(RichText::new(text).color(if error { BAD } else { OK })).wrap());
             });
@@ -1051,6 +1087,7 @@ impl App {
         let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.first().map(|f| f.path().to_path_buf())));
         if let Some(p) = dropped {
             self.tab = "Base".into();
+            self.simple.page = simple::PICTURE;
             self.send(Cmd::Load(p));
         } else if hovering {
             let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
@@ -1184,6 +1221,7 @@ impl eframe::App for App {
         if self.preview.detached {
             self.detached(&ctx);
         }
+        self.follow_changes(&ctx);
         while let Some((frame, playing)) = self.preview.request(&ctx, std::time::Instant::now()) {
             let c = Cmd::Preview { frame, times: self.preview.times, ahead: self.preview.ahead() };
             // Played frames come all the time and must not send what is still being typed.
@@ -1191,6 +1229,10 @@ impl eframe::App for App {
         }
         if self.preview.filling(&ctx) {
             self.send(Cmd::Buffer);
+        }
+        if !self.classic() {
+            self.simple(ui);
+            return self.modals(&ctx);
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui));
@@ -1348,14 +1390,17 @@ fn widget(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, Strin
             typed.filter(|_| !slid)
         }
         Kind::Int | Kind::Float => {
-            let slid = slider && slide(ui, &key, f, edits, part);
+            if slider {
+                let slid = slide(ui, &key, f, edits, part);
+                return text_edit(ui, model, f, edits, BOX).filter(|_| !slid);
+            }
             let mut n: f64 = edits.get(&key).unwrap_or(&f.value).parse().unwrap_or(0.0);
             let drag = egui::DragValue::new(&mut n).range(f.min..=f.max).speed(f.step.max(0.01)).max_decimals(if f.kind == Kind::Int { 0 } else { 2 });
-            let r = ui.add_sized([if slider { BOX } else { width }, 24.0], drag);
+            let r = ui.add_sized([width, 24.0], drag);
             if r.changed() {
                 edits.insert(key.clone(), n.to_string());
             }
-            if slid || r.dragged() || r.has_focus() {
+            if r.dragged() || r.has_focus() {
                 return None;
             }
             edits.remove(&key).filter(|v| *v != f.value)
@@ -1384,7 +1429,11 @@ fn combo(ui: &mut Ui, key: &str, f: &Field, width: f32) -> Option<String> {
 fn slide(ui: &mut Ui, key: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32) -> bool {
     let Some((min, max)) = f.slider() else { return false };
     let now = edits.get(key).unwrap_or(&f.value).trim().parse::<f64>();
-    let mut n = now.clone().unwrap_or(min).clamp(min, max);
+    // While it is held it follows the hand, not the rounded number.
+    let raw = ui.make_persistent_id((key, "raw"));
+    let held = ui.input(|i| i.pointer.primary_down());
+    let exact = ui.data(|d| d.get_temp::<f64>(raw)).filter(|_| held);
+    let mut n = exact.or(now.clone().ok()).unwrap_or(min).clamp(min, max);
     let r = ui
         .scope(|ui| {
             ui.spacing_mut().slider_width = width;
@@ -1394,9 +1443,21 @@ fn slide(ui: &mut Ui, key: &str, f: &Field, edits: &mut HashMap<String, String>,
             }
             // Steps of a wide range are too fine for a hand at its lower end.
             let wide = max - min > 5000.0 && min >= 0.0;
-            ui.add(egui::Slider::new(&mut n, min..=max).show_value(false).step_by(if f.kind == Kind::Int { 1.0 } else { f.step }).logarithmic(wide))
+            let slider = egui::Slider::new(&mut n, min..=max).show_value(false).smart_aim(false).logarithmic(wide).trailing_fill(min >= 0.0 || max <= 0.0 || min == -1.0);
+            // Steps only for the arrow keys.
+            ui.add(if held { slider } else { slider.step_by(if f.kind == Kind::Int { 1.0 } else { f.step }) })
         })
         .inner;
+    if min < -1.0 && max > 0.0 {
+        // Goes both ways: shows where 0 is.
+        let x = egui::remap(0.0, min as f32..=max as f32, r.rect.left() + 8.0..=r.rect.right() - 8.0);
+        ui.painter().vline(x, r.rect.center().y + 7.0..=r.rect.center().y + 11.0, (1.0, Color32::from_gray(130)));
+    }
+    if r.dragged() {
+        ui.data_mut(|d| d.insert_temp(raw, n));
+    } else if exact.is_some() || !held {
+        ui.data_mut(|d| d.remove::<f64>(raw));
+    }
     if r.changed() {
         edits.insert(key.into(), number(n, f.decimals()));
     }
@@ -1409,13 +1470,101 @@ fn number(n: f64, decimals: usize) -> String {
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').into() } else { s }
 }
 
+/// A typed number as the engine wants it: without the zeros that only hold a decimal place, and within its limits.
+fn tidy(f: &Field, text: String) -> String {
+    let fixed = matches!(f.kind, Kind::Int | Kind::Float);
+    if !fixed && f.slider().is_none() {
+        return text;
+    }
+    let plain = if fixed { text.trim().replace(',', ".") } else { text.trim().into() };
+    match plain.parse::<f64>() {
+        Ok(n) if n.is_finite() => {
+            let digits = plain.split_once('.').map_or(0, |p| p.1.len());
+            if fixed { number(n.clamp(f.min, f.max), if f.kind == Kind::Int { 0 } else { digits }) } else { number(n, digits) }
+        }
+        _ if fixed => f.value.clone(),
+        _ => text,
+    }
+}
+
+/// One up or down at the decimal place of the digit at `at`. Gives the new text and where that digit is now.
+fn nudge(text: &str, at: usize, up: bool) -> Option<(String, usize)> {
+    let text = if text.is_empty() { "0" } else { text };
+    if !text.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-') {
+        return None;
+    }
+    let n: f64 = text.parse().ok()?;
+    let digits: Vec<usize> = text.char_indices().filter(|c| c.1.is_ascii_digit()).map(|c| c.0).collect();
+    let i = *digits.iter().find(|i| **i >= at).or(digits.last())?;
+    let point = text.find('.').unwrap_or(text.len());
+    let place = if i < point { (point - 1 - i) as i32 } else { point as i32 - i as i32 };
+    let decimals = text.len().saturating_sub(point + 1);
+    let new = n + if up { 1.0 } else { -1.0 } * 10f64.powi(place);
+    let body = format!("{:.decimals$}", new.abs());
+    let sign = if new < 0.0 && body.chars().any(|c| ('1'..='9').contains(&c)) { "-" } else { "" };
+    let whole = body.find('.').unwrap_or(body.len());
+    // 10 less ten is "00": the place stays where the cursor is.
+    let zeros = "0".repeat((place.max(0) as usize + 1).saturating_sub(whole));
+    let units = sign.len() + zeros.len() + whole;
+    let at = if place >= 0 { units - 1 - place as usize } else { units + (-place) as usize };
+    Some((format!("{sign}{zeros}{body}"), at))
+}
+
+/// Up and down change the digit at the cursor. After that, left and right pick another one, and right after the last adds a finer place.
+fn digit_keys(ui: &Ui, id: egui::Id, f: &Field, text: &mut String) -> bool {
+    use egui::{Key, Modifiers, text::{CCursor, CCursorRange}};
+    if !ui.memory(|m| m.has_focus(id)) || !text.is_ascii() {
+        return false;
+    }
+    let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) else { return false };
+    let Some(range) = state.cursor.char_range() else { return false };
+    let [at, end] = range.sorted_cursors().map(|c| c.index.0);
+    let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+    let (up, down) = (pressed(Key::ArrowUp), pressed(Key::ArrowDown));
+    let digit = |i: usize| text.as_bytes().get(i).is_some_and(u8::is_ascii_digit);
+    let mut new = None;
+    if up != down {
+        new = nudge(text, at, up);
+    } else if end == at + 1 && digit(at) {
+        if pressed(Key::ArrowLeft) {
+            new = Some((text.clone(), (0..at).rev().find(|i| digit(*i)).unwrap_or(at)));
+        } else if pressed(Key::ArrowRight) {
+            new = match (end..text.len()).find(|i| digit(*i)) {
+                Some(i) => Some((text.clone(), i)),
+                None if f.decimals() == 0 => None,
+                None => Some((format!("{text}{}0", if text.contains('.') { "" } else { "." }), text.len() + !text.contains('.') as usize)),
+            };
+        }
+    }
+    let Some((changed, at)) = new else { return false };
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(at), CCursor::new(at + 1))));
+    state.store(ui.ctx(), id);
+    *text = changed;
+    up != down
+}
+
 fn text_edit(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32) -> Option<String> {
     let key = format!("{model}/{}", f.name);
     let mut s = edits.get(&key).unwrap_or(&f.value).clone();
     let hint = if f.slider().is_some() || !f.elements.is_empty() { "auto" } else { "" };
-    let r = ui.add(egui::TextEdit::singleline(&mut s).id_salt(&key).hint_text(hint).desired_width(width).align(egui::Align2::LEFT_CENTER));
+    let id = ui.make_persistent_id(&key);
+    let number = f.slider().is_some();
+    let stepped = number && {
+        let before = s.clone();
+        let stepped = digit_keys(ui, id, f, &mut s);
+        if s != before {
+            edits.insert(key.clone(), s.clone());
+        }
+        stepped
+    };
+    let r = ui.add(egui::TextEdit::singleline(&mut s).id(id).hint_text(hint).desired_width(width).align(egui::Align2::LEFT_CENTER));
+    let r = if number { r.on_hover_text("Up and down arrows change the digit at the cursor.") } else { r };
     if r.changed() {
-        edits.insert(key.clone(), s);
+        edits.insert(key.clone(), s.clone());
+    }
+    if stepped {
+        // Sent at every step, and kept as text: "0.50" still has its last place.
+        return edits.get(&key).cloned();
     }
     if r.has_focus() { None } else { edits.remove(&key).filter(|v| *v != f.value) }
 }
@@ -1424,6 +1573,7 @@ fn style(ctx: &egui::Context) {
     // Neutral greys: a tinted interface would bias how the preview's colours look.
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
+        s.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
         s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         s.spacing.button_padding = Vec2::new(10.0, 5.0);
         s.spacing.interact_size.y = 24.0;
@@ -1446,5 +1596,41 @@ mod tests {
         let step = |step| Field { step, ..parse_fields(&serde_json::json!({"values": {"a": {}}}), &HashMap::new(), &HashMap::new()).remove(0) }.decimals();
         assert_eq!([1.0, 0.1, 0.25, 0.01].map(step), [0, 1, 2, 2]);
         assert!(matches("NNEDI3 field interpolation", "field nned") && matches("x", " ") && !matches("NNEDI3", "nnedi x"));
+    }
+
+    #[test]
+    fn arrows_change_the_digit_at_the_cursor() {
+        let up = |t, at| nudge(t, at, true).unwrap();
+        let down = |t, at| nudge(t, at, false).unwrap();
+        assert_eq!([up("1.25", 0), up("1.25", 2), up("1.25", 9), up("1.95", 2)], [("2.25".into(), 0), ("1.35".into(), 2), ("1.26".into(), 3), ("2.05".into(), 2)]);
+        assert_eq!([up("99", 1), down("10", 0), down("0.0", 2), up("-0.1", 3)], [("100".into(), 2), ("00".into(), 0), ("-0.1".into(), 3), ("0.0".into(), 2)]);
+        assert_eq!((up("", 0), nudge("(1, 2)", 1, true), nudge("abc", 0, true)), (("1".into(), 0), None, None));
+        let mut f = parse_fields(&serde_json::json!({"values": {"a": {}}}), &HashMap::new(), &HashMap::new()).remove(0);
+        (f.kind, f.min, f.max, f.step) = (Kind::Text, 0.0, 10.0, 0.1);
+        assert_eq!(["00", "0.50", "24, 26", "12"].map(|t| tidy(&f, t.into())), ["0", "0.5", "24, 26", "12"]);
+        f.kind = Kind::Int;
+        assert_eq!(["99", "x"].map(|t| tidy(&f, t.into())), ["10".to_string(), f.value.clone()]);
+    }
+
+    /// The keys through the real text box.
+    #[test]
+    fn arrows_in_the_box() {
+        let ctx = egui::Context::default();
+        let mut f = parse_fields(&serde_json::json!({"values": {"a": {}}}), &HashMap::new(), &HashMap::new()).remove(0);
+        (f.kind, f.min, f.max, f.step, f.value) = (Kind::Text, 0.0, 10.0, 0.1, "2".into());
+        let (mut edits, mut sent) = (HashMap::new(), vec![]);
+        use egui::Key::*;
+        // The first pass only finds the box, the second gives it the focus.
+        for keys in [&[][..], &[Tab], &[], &[ArrowUp], &[ArrowRight], &[ArrowUp], &[ArrowRight], &[ArrowDown], &[ArrowLeft], &[ArrowLeft], &[ArrowDown]] {
+            let events = keys.iter().map(|key| egui::Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }).collect();
+            let mut out = ctx.run_ui(egui::RawInput { events, focused: true, ..Default::default() }, |ui| {
+                if let Some(v) = text_edit(ui, "m", &f, &mut edits, 60.0) {
+                    f.value = tidy(&f, v.clone());
+                    sent.push(v);
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!((sent, f.value), (["3", "3.1", "3.09", "2.09"].map(String::from).to_vec(), "2.09".into()));
     }
 }

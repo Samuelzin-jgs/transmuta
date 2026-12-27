@@ -1,0 +1,1146 @@
+# What the parameters do, in plain words: "name: Label | explanation" for every filter, "Function.name: ..." for one function.
+planes: Apply to | Which parts of the picture to work on: 0 is the brightness, 1 and 2 are the two colour planes.
+opt: Processor instructions | Which processor instructions to use. Only affects speed; leave it on auto.
+cpuopt: Processor instructions | Which processor instructions to use. Only affects speed; leave it on auto.
+cpu: Processor instructions | Which processor instructions to use. Only affects speed; leave it on auto.
+cpu_type: Processor instructions | Which processor instructions to use. Only affects speed; leave it on auto.
+asm_opt: Processor instructions | Which processor instructions to use. Only affects speed; leave it on auto.
+x_cpu: Processor instructions | Which processor instructions to use. Only affects speed; leave it on auto.
+threads: Threads | How many processor threads to use. Only affects speed.
+fft_threads: Threads for the transform | How many threads each transform uses. Only affects speed.
+ncpu: Threads | How many processor threads to use. Only affects speed.
+mt: Several threads | Works on several planes at once. Only affects speed.
+device_id: Graphics card | Which graphics card to use; 0 is the first.
+device_index: Graphics card | Which graphics card to use; 0 is the first.
+device: Graphics card | Which graphics card to use; 0 is the first.
+gpu_id: Graphics card | Which graphics card to use; 0 is the first.
+gpu_thread: Work on the card at once | How many frames the graphics card handles at once. More is faster and needs more video memory.
+num_streams: Work on the card at once | How many frames the graphics card handles at once. More is faster and needs more video memory.
+list_device: List graphics cards | Writes the names of the graphics cards on the picture instead of filtering.
+use_shared_memory: Shared memory | Uses fast on-chip memory of the graphics card. Only affects speed.
+device_type: Kind of device | Which kind of device does the work: cpu, gpu or accelerator.
+ocl_x: Work group width | Internal tuning of the graphics card's work. Only affects speed.
+ocl_y: Work group height | Internal tuning of the graphics card's work. Only affects speed.
+ocl_r: Work group reuse | Internal tuning of the graphics card's work. Only affects speed.
+tilesize_x: Tile width | The picture is processed in tiles of this width. Smaller needs less video memory and is slower.
+tilesize_y: Tile height | The picture is processed in tiles of this height. Smaller needs less video memory and is slower.
+tta: Extra careful mode | Processes the picture in eight orientations and averages them. Slightly better, about eight times slower.
+model: Model | Which trained network to use.
+factor: Enlargement | How many times larger the picture becomes.
+debug: Show measurements | Writes the filter's measurements on the picture. For tuning only; turn it off before converting.
+info: Show information | Writes information on the picture. Turn it off before converting.
+show: Show what is detected | Marks what the filter finds instead of the finished picture. For tuning only.
+display: Show information | Writes the filter's decisions on the picture. For tuning only.
+log_level: Messages | How much the filter writes to the log.
+seed: Random pattern | Changes the random pattern without changing its strength.
+strength: Strength | How strongly the filter acts. Higher changes the picture more.
+radius: Reach | How many neighbours in each direction are looked at. For filters over time these are frames, otherwise pixels. Larger is stronger and slower.
+rad: Reach | How many pixels in each direction are looked at. Larger is stronger and slower.
+tr: Frames compared | How many frames before and after are compared. More removes more noise, but is slower and can smear motion.
+temporal_radius: Frames compared | How many frames before and after are compared. More removes more noise and is slower.
+sigma: Strength | How much noise is assumed. Higher removes more noise, and fine detail with it.
+sigma2: Strength, coarser detail | The same strength for the next coarser level of detail.
+sigma3: Strength, large detail | The same strength for larger detail.
+sigma4: Strength, largest detail | The same strength for the largest detail; affects banding and blotches.
+sigma_v: Strength, vertical | Blur in the vertical direction; empty follows the horizontal one.
+sigma_spatial: Distance | How far away pixels may be and still count. Higher smooths over larger areas.
+sigma_color: Difference allowed | How different pixels may be and still be mixed. Higher smooths across stronger edges.
+sigmaS: Distance | How far away pixels may be and still count. Higher smooths over larger areas.
+sigmaR: Difference allowed | How different pixels may be and still be mixed. Higher smooths across stronger edges.
+sigmaD: Difference to the source | How far the correction may move away from the original.
+thr: Threshold | How large a difference has to be before it counts. Higher acts on more of the picture.
+thresh: Threshold | How large a difference has to be before it counts.
+threshold: Threshold | How large a difference has to be before it counts.
+thresholdy: Brightness threshold | How large a difference in brightness counts.
+limit: Limit | The most a pixel may be changed. Lower is safer, higher is stronger.
+blur: Blur | How much smoothing is applied. Higher is softer.
+gamma: Gamma | Lightens or darkens the middle tones without moving black and white. Above 1 is lighter.
+grain: Grain added | How much fine noise is added afterwards. A little hides banding.
+range: Range | Distance or value range the filter works over.
+iterations: Passes | How often the filter runs over the picture. More is stronger and slower.
+passes: Passes | How often the filter runs over the picture. More is stronger and slower.
+blksize: Block size | Size of the blocks whose motion is followed. Larger is faster, smaller follows small things better.
+block_size: Block size | Size of the blocks that are compared. Larger keeps more texture and is slower.
+block_step: Block spacing | Distance between neighbouring blocks. Smaller is better and much slower.
+overlap: Block overlap | How much neighbouring blocks overlap. More hides block edges and is slower.
+blockx: Block width | Width of the blocks used for the decision.
+blocky: Block height | Height of the blocks used for the decision.
+block_x: Block width | Width of the blocks worked on at once. Mostly affects speed.
+block_y: Block height | Height of the blocks worked on at once. Mostly affects speed.
+refine: Motion refinement | How often the motion search is repeated with smaller blocks. More is finer and slower.
+thsad: Noise strength | How different two blocks may be and still be averaged. Higher removes more noise and risks ghosting.
+thsad2: Strength for far frames | The same for the frames furthest away; usually a little lower.
+thsad_recalc: Motion recheck | How bad a motion match must be before it is searched again.
+thscd1: Scene change, block difference | How different a block must be to count as changed when looking for scene cuts.
+thscd2: Scene change, share of blocks | How much of the picture must have changed to count as a scene cut.
+scthresh: Scene change threshold | How large the change must be to count as a new scene. Frames are never mixed across a cut.
+scenechange: Respect scene changes | Avoids mixing frames across a cut.
+field: Which field comes first | Interlaced video stores two half pictures per frame. This says which one is older, and whether each becomes a frame of its own (double rate).
+order: Field order | Which half picture is older: 0 the bottom one, 1 the top one.
+tff: Top field first | Whether the upper half picture is the older one.
+dh: Double the height | Treats the picture as every second line and calculates those between; used for enlarging.
+dw: Double the width | Calculates new columns between the existing ones; used for enlarging.
+interlaced: Interlaced material | Tells the filter that the frames consist of two half pictures.
+nsize: Area looked at | How large an area the network sees around each new pixel. Wide areas help with flat diagonal lines.
+nns: Network size | How many neurons decide. More is slightly better and slower.
+qual: Quality | 2 asks two networks and averages; better and twice as slow.
+etype: Training | Which training of the network is used. The difference is small.
+pscrn: Prescreener | Lets a simple method do the easy pixels. Only affects speed much.
+exp: Exact exponent | Uses a more exact calculation. Hardly visible.
+show_mask: Show network pixels | Marks the pixels that the network calculates.
+int16_prescreener: Fast prescreener | Uses whole numbers for the prescreener. Only affects speed.
+int16_predictor: Fast predictor | Uses whole numbers for the network. Only affects speed.
+alpha: Line connection | How eagerly the filter follows lines at an angle. Higher connects more, and can invent lines.
+beta: Straightness | How much slanted connections are avoided. Higher prefers going straight up.
+nrad: Comparison width | How many pixels to the sides are compared when looking for a line. Larger is safer and slower.
+mdis: Largest slant | How far sideways a line may run between two rows. Larger follows flatter lines and is slower.
+hp: Half-pixel steps | Looks for lines in half-pixel steps. Finer and slower.
+ucubic: Smooth interpolation | Uses a smoother curve between pixels.
+cost3: Three-row comparison | Compares more rows for each line. Safer and slower.
+vcheck: Check of the result | How strictly doubtful lines are replaced by a simple interpolation. 0 switches the check off.
+vthresh0: Check, first limit | Fine tuning of the reliability check.
+vthresh1: Check, second limit | Fine tuning of the reliability check.
+vthresh2: Check, third limit | Fine tuning of the reliability check.
+cthresh: Combing sensitivity | How visible comb lines must be to be noticed. Lower finds more of them.
+mthresh: Motion threshold | How much a pixel must change between frames to count as moving.
+mi: Combed pixels per block | How many combed pixels a block needs before the frame counts as combed.
+MI: Combed pixels per block | How many combed pixels a block needs before the frame counts as combed.
+metric: Way of measuring | Which formula is used to find combing.
+chroma: Include the colour | Also uses, or also processes, the colour planes.
+mchroma: Include the colour in matching | Also compares the colour when choosing fields.
+mChroma: Include the colour in matching | Also compares the colour when choosing fields.
+cycle: Group length | How many frames form a group from which one is dropped. 5 turns 29.97 fps film on video into 23.976.
+cycleR: Frames dropped per group | How many frames of each group are dropped.
+dupthresh: Duplicate threshold | How similar two frames must be to count as a repeat.
+dupThresh: Duplicate threshold | How similar two frames must be to count as a repeat.
+vidThresh: Video threshold | From how much difference on material counts as true video instead of film.
+sceneThresh: Scene change threshold | How large the change must be to count as a new scene.
+micout: Report measurements | Which measurements are attached to the frames.
+micmatch: Clean-up of scene changes | When to try other matches around scene cuts.
+y0: Ignore from line | Lines between this and the next value are not looked at; useful with subtitles.
+y1: Ignore to line | Lines between the previous value and this are not looked at; useful with subtitles.
+ovr: Override file | Path of a text file with decisions made by hand.
+PP: Repair of combed frames | How frames that stay combed are repaired; 0 leaves them.
+width: Width | In pixels.
+height: Height | In pixels.
+w: Width | In pixels.
+left: Left | Pixels at the left side.
+right: Right | Pixels at the right side.
+top: Top | Pixels at the top.
+bottom: Bottom | Pixels at the bottom.
+x: Horizontal position | In pixels from the left.
+y: Vertical position | In pixels from the top.
+src_left: Shift from the left | Where the used part of the source begins, in pixels; fractions are allowed.
+src_top: Shift from the top | Where the used part of the source begins, in pixels; fractions are allowed.
+src_width: Width used | How much of the source's width is used. Empty: all.
+src_height: Height used | How much of the source's height is used. Empty: all.
+sx: Horizontal shift | Moves the picture sideways, in pixels; fractions are allowed.
+sy: Vertical shift | Moves the picture up or down, in pixels; fractions are allowed.
+sw: Width used | How much of the source's width is used.
+resample.sh: Height used | How much of the source's height is used.
+scale: Scale | Factor by which values are multiplied.
+scaleh: Horizontal scale | Factor for the width.
+scalev: Vertical scale | Factor for the height.
+taps: Sharpness of the resize | How many pixels take part. More is sharper and can leave faint outlines.
+b: Bicubic blur (b) | First shape value of the bicubic curve; higher is softer.
+c: Bicubic sharpness (c) | Second shape value of the bicubic curve; higher is sharper.
+filter_param_a: Curve value A | First shape value of the resize method. For Bicubic the softness, for Lanczos the number of taps.
+filter_param_b: Curve value B | Second shape value of the resize method. For Bicubic the sharpness.
+filter_param_a_uv: Curve value A, colour | The same for the colour planes.
+filter_param_b_uv: Curve value B, colour | The same for the colour planes.
+resample_filter_uv: Resize method, colour | Which method resizes the colour planes.
+filter: Method | Which interpolation method is used.
+force: Always filter | Runs the method even where the size does not change.
+force_h: Always filter sideways | Runs the method sideways even where the width does not change.
+force_v: Always filter vertically | Runs the method vertically even where the height does not change.
+force_uv: Always filter, colour | The same for the colour planes.
+force_h_uv: Always filter sideways, colour | The same for the colour planes.
+force_v_uv: Always filter vertically, colour | The same for the colour planes.
+blur_uv: Blur, colour | Softness of the method for the colour planes.
+post_conv: Extra kernel | A list of numbers for a filter applied after the resize that is to be undone.
+border_handling: Edges | How the pixels beyond the edge are made up.
+format: Pixel format | Number of the pixel format of the result. Leave it empty; the program converts by itself.
+matrix: Colour matrix | How colours are stored: 1 (BT.709) for HD, 5 or 6 (BT.601) for DVD and tapes. Wrong values shift the colours.
+matrix_s: Colour matrix by name | How colours are stored: 709 for HD, 470bg or 170m for DVD and tapes.
+matrix_in: Colour matrix of the source | Only needed when the file is marked wrong.
+matrix_in_s: Colour matrix of the source by name | Only needed when the file is marked wrong.
+transfer: Brightness curve | How brightness is stored. Normal video is BT.709; HDR uses others.
+transfer_s: Brightness curve by name | How brightness is stored. Normal video is 709; HDR uses st2084 or std-b67.
+transfer_in: Brightness curve of the source | Only needed when the file is marked wrong.
+transfer_in_s: Brightness curve of the source by name | Only needed when the file is marked wrong.
+primaries: Basic colours | Which red, green and blue the video was made for.
+primaries_s: Basic colours by name | Which red, green and blue the video was made for.
+primaries_in: Basic colours of the source | Only needed when the file is marked wrong.
+primaries_in_s: Basic colours of the source by name | Only needed when the file is marked wrong.
+range_s: Level range | limited is normal for video, full for computer pictures. Wrong values make the picture flat or too hard.
+range_in: Level range of the source | Only needed when the file is marked wrong.
+range_in_s: Level range of the source by name | Only needed when the file is marked wrong.
+chromaloc: Position of the colour samples | Where the coarser colour samples sit between the pixels.
+chromaloc_s: Position of the colour samples | Where the coarser colour samples sit between the pixels.
+chromaloc_in: Position of the colour samples in the source | Only needed when the file is marked wrong.
+chromaloc_in_s: Position of the colour samples in the source | Only needed when the file is marked wrong.
+prefer_props: Trust the file's marks | Uses the colour information of the frames before the values given here.
+dither_type: Dithering | Fine noise that hides steps when the number of colours is reduced. error_diffusion looks best.
+nominal_luminance: White in nits | Brightness of white, only for HDR.
+approximate_gamma: Fast brightness curve | Uses a quicker, slightly inexact curve.
+chromatic_adaptation: Adapt the white point | Keeps white neutral when the basic colours change.
+fulls: Source has full range | On for computer pictures, off for normal video.
+fulld: Result has full range | On for computer pictures, off for normal video.
+scalep: Values on a scale of 255 | Thresholds are given as for 8-bit video whatever the depth is.
+bits: Bits per value | Depth of the result, for example 8, 10 or 16.
+csp: Colour format | Number of the colour format of the result.
+flt: Result with decimals | Uses floating-point values in the result.
+# noise
+sigmas: Strengths | One strength for each step.
+bm_range: Search area | How far around a block similar blocks are looked for. Larger is better and slower.
+bm_step: Search spacing | Distance between the places that are tried. Smaller is better and slower.
+group_size: Blocks per group | How many similar blocks are cleaned together. More removes more noise and is slower.
+ps_num: Followed blocks | How many places of the previous frame the search goes on from in the next.
+ps_range: Search area in other frames | How far around these places similar blocks are looked for in other frames.
+ps_step: Search spacing in other frames | Distance between the places tried in other frames.
+th_mse: Similarity needed | How different blocks may be and still form a group.
+hard_thr: Cut-off | How weak a component must be to be treated as noise.
+extractor_exp: Exact summing | Makes results repeatable to the last bit. Not visible.
+zero_init: Clear buffers | Internal; leave it on auto.
+fast_fused: Faster fusing | Processes several steps together. Only affects speed.
+bm_error_s: Way of comparing | Which formula tells how similar two blocks are.
+transform_2d_s: Transform within blocks | Which transform is used inside a block.
+transform_1d_s: Transform between blocks | Which transform is used across a group of blocks.
+profile: Quality profile | fast, lc, np, high or vn: from quick to thorough; vn is for heavy noise.
+residual: Work on what is left | Also cleans the difference that the first pass removed.
+adaptive_aggregation: Weighted merging | Gives reliable groups more weight.
+d: Frames compared | How many frames before and after are compared. 0 looks only at the frame itself.
+a: Search area | How far around a pixel similar places are looked for. Larger is better and much slower.
+s: Patch size | How large the pieces are that are compared. Larger keeps edges, smaller cleans more.
+h: Strength | How different places may be and still be averaged. Higher removes more noise.
+channels: Work on | Which channels are cleaned: Y for brightness, UV for colour, YUV or RGB for all.
+wmode: Weighting | Which formula turns similarity into weight.
+wref: Weight of the original | How much the pixel itself counts. Higher changes less.
+lum_spac: Brightness, within the frame | Smoothing of the brightness between neighbouring pixels.
+chrom_spac: Colour, within the frame | Smoothing of the colour between neighbouring pixels.
+lum_tmp: Brightness, over time | Smoothing of the brightness between frames. Too high leaves trails.
+chrom_tmp: Colour, over time | Smoothing of the colour between frames. Too high leaves trails.
+restart_lap: Restart at scene changes | Begins anew instead of carrying the old scene over.
+temporal_threshold: Difference over time | How much a pixel may differ between frames and still be smoothed. Higher is stronger.
+spatial_threshold: Difference in the frame | How much neighbouring pixels may differ and still be smoothed. Higher is stronger.
+thrY: Brightness, within the frame | How different neighbouring pixels may be in brightness.
+thrUV: Colour, within the frame | How different neighbouring pixels may be in colour.
+tthY: Brightness, over time | How different the same pixel may be in the next frame, in brightness.
+tthUV: Colour, over time | How different the same pixel may be in the next frame, in colour.
+sbsize: Block size | Size of the blocks that are transformed.
+sosize: Block overlap | How much the blocks overlap.
+tbsize: Frames compared | How many frames are cleaned together. 1 looks only at the frame itself; 3 or 5 keep more detail.
+ftype: Filter formula | How a component counted as noise is reduced.
+pmin: Lower limit | Components weaker than this are treated differently; only for some formulas.
+pmax: Upper limit | Components stronger than this are treated differently; only for some formulas.
+swin: Window within the frame | Shape of the soft edge of the blocks.
+twin: Window over time | Shape of the soft edge between frames.
+sbeta: Window shape within the frame | Only for the Kaiser window.
+tbeta: Window shape over time | Only for the Kaiser window.
+zmean: Leave the average alone | Takes the average out before filtering, so that brightness does not shift.
+f0beta: Formula exponent | Shape of the filter formula.
+slocation: Strength by detail | Pairs of position and strength, from coarse (0.0) to fine (1.0).
+ssx: Strength by detail, sideways | Pairs of position and strength.
+ssy: Strength by detail, vertical | Pairs of position and strength.
+sst: Strength by detail, over time | Pairs of position and strength.
+ssystem: Way of combining these | How the strengths by detail are combined.
+smode: Block placement | Whether the blocks overlap or move by single pixels.
+tmode: Placement over time | Whether groups of frames overlap or move by single frames.
+tosize: Overlap over time | How many frames two groups share.
+nlocation: Noise samples | Places of the video that contain only noise, to learn it from.
+fft_backend: Transform library | Which library calculates the transform. Only affects speed.
+bw: Block width | Width of the blocks that are transformed.
+bh: Block height | Height of the blocks that are transformed.
+bt: Frames compared | How many frames are cleaned together; 0 follows the video over time.
+ow: Horizontal overlap | How much the blocks overlap sideways.
+oh: Vertical overlap | How much the blocks overlap vertically.
+kratio: Reset at motion | How large a change must be for the memory of earlier frames to start anew.
+sharpen: Sharpening | Raises fine detail while cleaning.
+scutoff: Sharpening range | Which fineness is sharpened most.
+svr: Vertical sharpening | How much of the sharpening applies vertically.
+smin: Sharpening, lower limit | Detail weaker than this is not sharpened, as it may be noise.
+smax: Sharpening, upper limit | Detail stronger than this is not sharpened further.
+wintype: Window shape | Shape of the soft edge of the blocks.
+degrid: Hide the block grid | Reduces a visible grid pattern.
+dehalo: Halo removal | Weakens bright and dark outlines around edges.
+hr: Halo size | Width of the outlines to remove.
+ht: Halo threshold | How strong an outline must be to be removed.
+maxr: Frames compared | How many frames before and after are looked at.
+mdiff: Full weight up to | Differences up to this count fully.
+fp: Keep still parts | Treats parts that do not move differently from moving ones.
+luma_threshold: Brightness threshold | How much brightness may differ between frames and still be smoothed.
+chroma_threshold: Colour threshold | How much colour may differ between frames and still be smoothed.
+norow: Skip the pixel's own row | Leaves the row itself out of the comparison; for interlaced material.
+percent: Strength in percent | How much of the correction is applied.
+nsteps: Levels of detail | How many levels of detail are cleaned.
+noise: Noise level | How much noise is assumed or allowed.
+points: Points | Which of the prepared sample patterns are used.
+ref_points: Sample patterns | Which rings of sample points around a pixel are used: near, middle, far.
+pscale: Correction | How much of the change is given back afterwards.
+merge_factor: Part of the original | How much of the original is mixed into later passes.
+# sharpen, halo, edges
+sharpness: Strength | From 0, subtle, to 1, strongest.
+sstr: Strength | Main strength of the correction. Higher is stronger.
+fine_sharp.sstr: Sharpening strength | How strongly fine detail is raised.
+cstr: Counter-blur | Softens the sharpening again to avoid harsh edges. Empty: chosen to suit the strength.
+xstr: Extra sharpening | A last touch of sharpening on top.
+lstr: Limit of the change | Shape of the curve that holds strong changes back.
+pstr: Curve exponent | Shape of the curve: how weak and strong detail are weighted.
+ldmp: Protect faint detail | Higher sharpens faint detail, often noise, less.
+hdmp: Protect strong edges | Higher sharpens strong edges less.
+depth: Strength | How far edges are pulled together. Negative values widen them.
+depthC: Strength for the colour | The same for the colour planes.
+depthV: Vertical strength | The same in the vertical direction.
+depthVC: Vertical strength for the colour | The same for colour, vertically.
+threshC: Threshold for the colour | The same for the colour planes.
+blurV: Vertical blur | How often the edge map is smoothed vertically.
+blurC: Blur for the colour | How often the edge map of the colour is smoothed.
+blurVC: Vertical blur for the colour | The same for colour, vertically.
+brightstr: Bright halos | How strongly bright outlines are removed; 1 is full strength.
+darkstr: Dark halos | How strongly dark outlines are removed; 1 is full strength.
+lowsens: Sensitivity to faint halos | From which weak contrast on halos are treated.
+highsens: Sensitivity to strong halos | Up to which strong contrast halos are treated.
+ss: Working size | Enlarges the picture while working. Higher is cleaner and slower.
+fast_line_darken.strength: Strength | How much thin lines are darkened.
+protection: Protect dark lines | Keeps lines that are already dark from getting darker.
+luma_cap: Brightest line treated | Lines brighter than this count as this bright.
+thinning: Thinning | Also makes the lines thinner.
+mrad: Edge width | How far around edges the filter works.
+msmooth: Softness of the mask | How soft the treated area ends.
+minp: Inner protection | How far the edge itself is left alone.
+mthr: Edge threshold | How strong an edge must be. Lower treats more places.
+contra: Sharpening afterwards | Gives back some of the sharpness lost by cleaning.
+drrep: Repair method | How damage at fine lines is repaired; 0 is off.
+dark_thr: Limit for darkening | How much a pixel may become darker.
+bright_thr: Limit for brightening | How much a pixel may become brighter.
+elast: Softness of the limits | How gradually changes beyond the limit are held back.
+expand: Widening | How far the edge area is widened.
+shift: Shift | Distance the picture is moved.
+sangnom.aa: Strength | How strongly jagged lines are smoothed.
+# deband, grain
+sample_mode: Sampling pattern | How the neighbouring pixels are chosen: more points are smoother and slower.
+blur_first: Compare with the average | Decides by the average of the samples, not by each one.
+dynamic_grain: Moving grain | The added grain changes with every frame, like film.
+keep_tv_range: Keep video levels | Prevents values outside the normal video range.
+grainy: Grain in the brightness | How much fine noise is added to the brightness.
+grainc: Grain in the colour | How much fine noise is added to the colour.
+cb: Blue threshold | How large steps in the blue plane may be to be smoothed.
+cr: Red threshold | How large steps in the red plane may be to be smoothed.
+random_algo_ref: Randomness of the samples | How the sample places are drawn.
+random_algo_grain: Randomness of the grain | How the grain is drawn.
+random_param_ref: Spread of the samples | Only for the Gaussian choice.
+random_param_grain: Spread of the grain | Only for the Gaussian choice.
+dither_algo: Dithering method | Which pattern hides steps in the result.
+dither: Dithering | Adds fine noise that hides steps.
+angle_boost: Boost on smooth slopes | Treats places with an even slope more strongly.
+max_angle: Largest slope difference | How much the direction may differ to count as an even slope.
+output_depth: Bits per value | Depth of the result.
+var: Grain in the brightness | How strong the grain in the brightness is. 1 to 3 is subtle, above 10 is heavy.
+uvar: Grain in the colour | How strong the grain in the colour is. Usually 0.
+hcorr: Horizontal clumping | How far grains stretch sideways, from 0 to 1.
+vcorr: Vertical clumping | How far grains stretch vertically, from 0 to 1.
+constant: Same grain in every frame | The grain stands still instead of moving.
+xsize: Grain width | Width of a grain.
+ysize: Grain height | Height of a grain.
+every: New grain every | After how many frames the grain changes.
+luma_scaling: Darkness preference | How strongly dark places are preferred. Lower affects bright places too.
+grain_radius_mean: Grain size | Average size of the grains.
+grain_radius_std: Variation in size | How much the grains differ in size.
+num_iterations: Quality | How many tries form each pixel. More is smoother and slower.
+# defects
+quant: Strength | How coarse the compression was. Higher smooths block edges more.
+aoffset: Sensitivity offset | Raises or lowers from when on a block edge is treated.
+boffset: Strength offset | Raises or lowers how strongly block edges are treated.
+qp: Strength | How coarse the compression was. Higher smooths more.
+chroma_mode: Treatment of the colour | How block edges in the colour are treated.
+deblock_qed.alpha: Sensitivity | Raises or lowers from when on a block edge is treated: at the edge, inside.
+deblock_qed.beta: Strength offset | Raises or lowers how strongly block edges are treated: at the edge, inside.
+luma_thresh: Brightness threshold | How much the brightness may change for a place to count as still.
+variation: Colour variation | How much the colour must flicker to count as a rainbow.
+conservative_mask: Careful detection | Treats only places that are certainly rainbows.
+luma_2d: Dots within the frame | How strong dot patterns must be to be found within a frame.
+luma_t: Dots over time | How much brightness may differ between frames.
+chroma_t1: Rainbows, first limit | How much colour may differ between frames.
+chroma_t2: Rainbows, second limit | How much colour must flicker to be treated.
+margin: Margin | How many extra pixels around a finding are treated.
+aggressive: Stronger mode | Removes more flicker and softens more.
+lag: Frames compared | How many earlier frames give the reference brightness.
+scene: Scene change threshold | How large the change must be to count as a new scene.
+lmin: Darkest level treated | Darker parts stay as they are.
+lmax: Brightest level treated | Brighter parts stay as they are.
+border: Border ignored | Width of the edge that is left out of the measurement.
+mthres: Motion threshold | How much must change to count as motion. Moving things are not mistaken for spots.
+mwidth: Motion patch width | Smallest width of a moving thing.
+mheight: Motion patch height | Smallest height of a moving thing.
+merode: Motion clean-up | How many percent of the surroundings must move for a place to count as moving.
+median: Smooth against noise | Uses the middle of three frames for still parts too.
+p1: Spot contrast | How much a spot must differ from the frames before and after. Lower finds fainter spots.
+p2: Spot edge contrast | The lower limit for pixels that belong to a spot already found.
+pwidth: Widest spot | Spots wider than this are left alone.
+pheight: Tallest spot | Spots taller than this are left alone.
+ranked: Careful comparison | Compares sorted neighbours; fewer false spots.
+sign: Which spots | Negative only dark ones, positive only bright ones, 0 both.
+maxpts: Largest spot | Spots with more pixels than this are left alone.
+minpts: Smallest spot | Spots with fewer pixels than this are left alone.
+p1percent: Share of strong pixels | How many percent of a spot must reach the full contrast.
+dilate: Widen the spots | How far beyond a spot the repair reaches.
+fitluma: Match the brightness | Adapts the brightness of the repair to its surroundings.
+tsmooth: Smoothing over time | How much still parts are smoothed.
+motpn: Motion from both sides | Measures motion between the previous and the next frame.
+seg: Shape of a spot | How the pixels of a spot are joined.
+mark_v: Colour of the marks | Which colour value marks findings when shown.
+show_chroma: Show the colour | Keeps the colour while findings are shown.
+mscene: Scene change in percent | How much of the picture must move to count as a cut.
+mc: Motion compensation | Tells that the frames are already motion-compensated.
+outfile: List of spots | Path of a text file for the spots found.
+spotmax1: Limit of spots | More findings than this and the frame stays as it is.
+spotmax2: Limit of spots after checking | More findings than this and the frame stays as it is.
+mindif: Contrast of a scratch | How much a scratch must stand out. Lower finds fainter ones.
+mindifuv: Contrast in the colour | The same for the colour planes; 0 follows the brightness.
+asym: Difference between the sides | How different the picture may be left and right of a scratch.
+maxgap: Largest gap | How long an interruption of a scratch may be.
+maxwidth: Widest scratch | In pixels; odd numbers.
+minwidth: Narrowest scratch | In pixels; odd numbers.
+minlen: Shortest scratch | Lines shorter than this are left alone.
+maxlen: Longest scratch | Lines longer than this are left alone.
+maxangle: Largest slant | In degrees from upright.
+blurlen: Smoothing along the scratch | Length over which the picture is averaged to find scratches.
+keep: Part kept | How many percent of the scratch's own detail is kept.
+modey: Scratches, brightness | 0 none, 1 dark, 2 bright, 3 both.
+modeu: Scratches, first colour plane | 0 none, 1 dark, 2 bright, 3 both.
+modev: Scratches, second colour plane | 0 none, 1 dark, 2 bright, 3 both.
+mark: Mark the scratches | Paints them instead of removing them. For tuning only.
+tratio: Tolerance over time | How strict the comparison over time is.
+offset: Position in the pattern | Where in the repeating pattern the video begins.
+ref_line_size: Length looked at | How many pixels along the edge form the average.
+amnt: Limit of the change | The most a pixel may change; 255 is no limit.
+scl: Weight at doubtful places | How much is corrected where the two measurements disagree.
+uv: Treatment of the colour | What happens to the colour planes.
+borderfix: Repair the borders | Keeps the outermost pixels clean.
+limit_edge: Limit at edges | The most a pixel may be changed at edges.
+edge_thresh: Edge threshold | What counts as an edge.
+temporal: Over time only | Uses only other frames, not neighbouring pixels.
+# colour levels
+autogamma: Automatic gamma | Sets the middle tones by itself.
+autolevel: Automatic levels | Stretches the picture between black and white by itself.
+midpoint: Target of the middle tones | Which brightness the automatic gamma aims at.
+filterRadius: Frames averaged | Over how many frames the correction is averaged, so that it does not flicker.
+sceneChgThresh: Scene change threshold | How large the change must be to begin a new correction.
+input_low: Black of the source | Value that becomes black.
+input_high: White of the source | Value that becomes white.
+output_low: Black of the result | Value that black becomes.
+output_high: White of the result | Value that white becomes.
+min_in: Black of the source | Value that becomes black.
+max_in: White of the source | Value that becomes white.
+min_out: Black of the result | Value that black becomes.
+max_out: White of the result | Value that white becomes.
+coring: Normal video levels | Keeps the result within the normal video range.
+ignore: Part ignored | Share of the darkest and brightest pixels that is not counted.
+ignore_low: Dark part ignored | Share of the darkest pixels that is not counted.
+ignore_high: Bright part ignored | Share of the brightest pixels that is not counted.
+border_l: Border left | Pixels at the left that are not counted.
+border_r: Border right | Pixels at the right that are not counted.
+border_t: Border top | Pixels at the top that are not counted.
+border_b: Border bottom | Pixels at the bottom that are not counted.
+frameOverrides: Frames set by hand | Corrections for given frames.
+gammax: Highest gamma | The automatic gamma does not go above this.
+gammin: Lowest gamma | The automatic gamma does not go below this.
+minRng: Smallest range | Pictures with less contrast than this are not stretched further.
+lower_thr: Dark part ignored | Share of the darkest pixels that is cut off.
+upper_thr: Bright part ignored | Share of the brightest pixels that is cut off.
+restore: Colour restoration | How much of the colour is given back.
+chroma_protect: Protect the colour | Limits how strongly colours are amplified.
+color: Colour | Values of the colour to use, one per plane.
+cube: LUT file | Path of the .cube file.
+interp: Interpolation | How values between the points of the LUT are calculated.
+# tone mapping
+src_csp: Source is | Kind of HDR of the source.
+dst_csp: Result is | Kind of picture wanted; SDR for normal screens.
+src_max: Brightest of the source | In nits.
+src_min: Darkest of the source | In nits.
+dst_max: Brightest of the result | In nits.
+dst_min: Darkest of the result | In nits.
+dst_prim: Basic colours of the result | Which red, green and blue to convert to.
+dynamic_peak_detection: Measure each scene | Follows how bright each scene is.
+smoothing_period: Smoothing of that | Over how many frames the measurement is averaged.
+scene_threshold_low: Scene change, lower limit | From when on the measurement adapts faster.
+scene_threshold_high: Scene change, upper limit | From when on the measurement begins anew.
+percentile: Share counted | How much of the brightest part counts as the peak.
+gamut_mapping: Colours out of range | What happens to colours the target cannot show.
+tone_mapping_function: Method | How brightness is squeezed into the smaller range.
+tone_mapping_function_s: Method by name | How brightness is squeezed into the smaller range.
+tone_mapping_param: Method value | Tuning of the method; depends on it.
+contrast_recovery: Local contrast | Gives back contrast lost by the conversion.
+contrast_smoothness: Softness of the local contrast | Over which size this contrast is measured.
+metadata: Information used | Which HDR information of the file is trusted.
+use_dovi: Use Dolby Vision | Applies the Dolby Vision information of the file.
+show_clipping: Show clipped parts | Marks parts that are too bright or too colourful.
+exposure: Exposure | Multiplies the brightness before the conversion.
+# resample by libplacebo
+trc: Brightness curve | Number of the brightness curve.
+linearize: Work in linear light | Resizes with true brightness; better for reducing.
+sigmoidize: Reduce ringing | Uses a curve that avoids bright and dark outlines when enlarging.
+sigmoid_center: Centre of that curve | Fine tuning.
+sigmoid_slope: Slope of that curve | Fine tuning.
+antiring: Outline removal | How strongly outlines left by the resize are removed.
+clamp: Limit of negative weights | Higher gives fewer outlines and a softer picture.
+taper: Flatten the middle | Shape of the resize curve.
+param1: Curve value 1 | First shape value of the resize method.
+param2: Curve value 2 | Second shape value of the resize method.
+# fmtc
+kernel: Resize method | point, linear, cubic, lanczos, spline16, spline36, spline64 or others.
+kernelh: Resize method, horizontal | The same, only sideways.
+kernelv: Resize method, vertical | The same, only vertically.
+tapsh: Sharpness, horizontal | How many pixels take part sideways.
+tapsv: Sharpness, vertical | How many pixels take part vertically.
+a1: Curve value 1 | First shape value of the method.
+a2: Curve value 2 | Second shape value of the method.
+a3: Curve value 3 | Third shape value of the method.
+a1h: Curve value 1, horizontal | The same, only sideways.
+a2h: Curve value 2, horizontal | The same, only sideways.
+a3h: Curve value 3, horizontal | The same, only sideways.
+a1v: Curve value 1, vertical | The same, only vertically.
+a2v: Curve value 2, vertical | The same, only vertically.
+a3v: Curve value 3, vertical | The same, only vertically.
+impulse: Own curve | List of numbers that describe a method of your own.
+impulseh: Own curve, horizontal | The same, only sideways.
+impulsev: Own curve, vertical | The same, only vertically.
+kovrspl: Fineness of the own curve | How many numbers there are per pixel.
+fh: Horizontal cut-off | Below 1 softer, above 1 sharper.
+fv: Vertical cut-off | Below 1 softer, above 1 sharper.
+cnorm: Keep the brightness | Makes the weights add up, so that brightness stays the same.
+total: Sum of the weights | Only without the option above.
+totalh: Sum of the weights, horizontal | Only without the option above.
+totalv: Sum of the weights, vertical | Only without the option above.
+invks: Undo an earlier resize | Reverses a resize made with this method.
+invksh: Undo, horizontal | The same, only sideways.
+invksv: Undo, vertical | The same, only vertically.
+invkstaps: Taps for undoing | How many pixels take part when undoing.
+invkstapsh: Taps for undoing, horizontal | The same, only sideways.
+invkstapsv: Taps for undoing, vertical | The same, only vertically.
+css: Colour resolution | 420, 422 or 444: how finely the colour of the result is stored.
+center: Keep the centre | Aligns the centres of both pictures instead of their corners.
+cplace: Position of the colour samples | Where the coarser colour samples sit: MPEG1, MPEG2 or DV.
+cplaces: Position in the source | The same, only for the source.
+cplaced: Position in the result | The same, only for the result.
+interlacedd: Result interlaced | Whether the result consists of half pictures.
+tffd: Top field first in the result | Whether the upper half picture is the older one.
+dmode: Dithering method | Which pattern hides steps when the depth is reduced.
+ampo: Pattern strength | How strong the dithering pattern is.
+ampn: Noise strength | How much random noise is added to the pattern.
+dyn: Moving pattern | Changes the pattern with every frame.
+staticnoise: Still noise | Uses the same noise in every frame.
+patsize: Pattern size | Width of the dithering pattern.
+corplane: Same pattern in all planes | Uses one pattern for all planes.
+# text
+text: Text | What is written.
+file: File | Path of the file.
+filename: File | Path of the file.
+fontdir: Font folder | Folder with extra fonts.
+style: Style | Font, size and colours in the notation of ASS subtitles.
+charset: Character set | Of the text file; usually UTF-8.
+linespacing: Line spacing | Extra pixels between lines.
+line_spacing: Line spacing | Extra pixels between lines.
+margins: Margins | Distance from the edges.
+sar: Pixel shape | Width of a pixel divided by its height.
+dar: Picture shape | Width of the picture divided by its height.
+debuglevel: Messages | How much is written to the log.
+srt_font: Font for SRT | Font for subtitles without a style.
+blend: Draw on the picture | Off returns the text and its mask separately.
+alignment: Position | As on the number pad: 7 top left, 5 centre, 3 bottom right.
+start: From frame | First frame, counted from 0.
+end: To frame | Last frame.
+first: From frame | First frame, counted from 0.
+last: To frame | Last frame.
+length: Number of frames | How many frames are kept.
+frames: Frames | List of frame numbers.
+times: Repeats | How often the video is repeated; 0 is without end.
+fpsnum: Frame rate, upper number | For example 30000 for 29.97.
+fpsden: Frame rate, lower number | For example 1001 for 29.97.
+props: Frame properties | Names of the properties.
+prop: Property | Name of the frame property.
+plane: Plane | 0 is the brightness, 1 and 2 are the colours.
+expr: Formula | Calculation for every pixel, in reverse Polish notation.
+hinting: Font hinting | Adapts letters to the pixel grid.
+modify_duration: Adapt the duration | Changes the marked duration of the frames to match.
+mismatch: Allow differences | Accepts clips of different size or format.
+# masks
+brz: Cut-off | Mask values below this become 0.
+brz_mm: Cut-off, small detail | Mask values below this become 0.
+brz_ed: Cut-off, edges | Mask values below this become 0.
+detail_brz: Cut-off, detail | Mask values below this become 0.
+lines_brz: Cut-off, lines | Mask values below this become 0.
+edgemask: Edge finder | Which method finds the edges.
+coordinates: Neighbours used | Eight switches for the neighbours around a pixel, 1 or 0.
+v0: Value below | Value for pixels under the threshold.
+v1: Value above | Value for pixels over the threshold.
+t_h: Strong edges from | Edges above this always count.
+t_l: Weak edges from | Edges above this count when they touch a strong one.
+min: Lowest value | Values below this are raised to it.
+max: Highest value | Values above this are lowered to it.
+hradius: Reach sideways | In pixels.
+vradius: Reach vertically | In pixels.
+hpasses: Passes sideways | How often the blur runs sideways.
+vpasses: Passes vertically | How often the blur runs vertically.
+bias: Added value | Added to the result of the calculation.
+divisor: Divisor | The sum is divided by this; 0 uses the sum of the numbers.
+saturate: Cut negative results | Off takes them as positive values.
+Convolution.matrix: Numbers | The weights of the neighbours: 9 or 25 numbers.
+Convolution.mode: Direction | s square, h sideways, v vertical.
+weights: Weights | One weight for each frame.
+# QTGMC
+preset: Preset | A set of values from slow and careful to fast.
+QTGMC.fps: Frame rate | normal keeps the rate. double turns every half picture into a frame of its own: twice as smooth, as on a television.
+QTGMC.prefilter__tr: Frames for the motion search | How many frames are smoothed before motion is searched.
+QTGMC.prefilter__sc_threshold: Scene change threshold | How large the change must be to count as a new scene.
+QTGMC.prefilter__strength: Search clip blur | How much the copy for the motion search is blurred: before and after.
+QTGMC.prefilter__limit: Search clip limits | How far that blur may move away from the original.
+QTGMC.prefilter__bias: Blur mix | How the blurred copies are mixed for the search.
+QTGMC.analyze__force_tr: Motion range at least | Calculates motion for at least this many frames.
+QTGMC.denoise__tr: Noise removal, frames | How many frames are compared when removing noise.
+QTGMC.denoise__mode: Noise removal | IDENTIFY only finds noise to give it back later; DENOISE removes it.
+QTGMC.denoise__mc_denoise: Follow motion | Follows movement while removing noise. Better and slower.
+QTGMC.denoise__full_denoise: Also the colour | Removes noise from the colour too.
+QTGMC.denoise__deint: Noise and fields | How the noise of the half pictures is brought to full frames.
+QTGMC.denoise__stabilize: Steady noise | Keeps noise that is given back from flickering.
+QTGMC.basic__tr: Main smoothing, frames | How many frames are averaged against shimmer. Higher is calmer and can smear.
+QTGMC.basic__thsad: Main smoothing, strength | How different blocks may be and still be averaged.
+QTGMC.basic__noise_restore: Noise given back | How much of the original noise returns, before the last step. 0 is none.
+QTGMC.source_match__mode: Closeness to the source | Brings the result nearer to the original lines. Higher is truer, slower and keeps more noise.
+QTGMC.source_match__iterations: Matching passes | How often the matching is repeated.
+QTGMC.source_match__similarity: Similarity weight | How much structure counts when matching.
+QTGMC.source_match__tr: Matching, frames | How many frames are averaged while matching.
+QTGMC.source_match__enhance: Matching sharpness | Raises detail while matching.
+QTGMC.lossless__mode: Keep the original lines | Puts the untouched lines of the source back. Truest, but may show combing.
+QTGMC.lossless__anti_comb: Remove leftover combing | Cleans comb lines that this brings back.
+QTGMC.sharpen__mode: Sharpening method | How the softness of the averaging is undone.
+QTGMC.sharpen__strength: Sharpening | How much sharpness is given back. 0 is soft, 1 is normal.
+QTGMC.sharpen__offset: Sharpening limit | How far sharpened pixels may go beyond their neighbours.
+QTGMC.sharpen__thin: Thinner edges | Slims horizontal edges.
+QTGMC.back_blend__mode: Soften the sharpening | When part of the sharpening is taken back.
+QTGMC.back_blend__scale: Amount taken back | How much of it is taken back.
+QTGMC.sharpen_limit__mode: Limiting of the sharpening | Prevents outlines, by comparing with neighbours or with other frames.
+QTGMC.sharpen_limit__radius: Limiting, reach | How far neighbours or frames are compared.
+QTGMC.sharpen_limit__clamp: Tolerance | How far values may go beyond that.
+QTGMC.final__tr: Last smoothing, frames | How many frames are averaged at the end. Higher is calmer.
+QTGMC.final__thsad: Last smoothing, strength | How different blocks may be and still be averaged.
+QTGMC.final__noise_restore: Noise given back at the end | How much of the original noise returns. 0 is none.
+QTGMC.motion_blur__shutter_angle: Motion blur | Adds blur along the movement, as a camera would.
+QTGMC.motion_blur__fps_divisor: Reduce the frame rate by | 2 returns to the normal frame rate after blurring.
+mask_args: More values, mask | Further values for experts, passed on as they are.
+degrain_args: More values, averaging | Further values for experts, passed on as they are.
+mask_shimmer_args: More values, shimmer | Further values for experts, passed on as they are.
+range_expansion_args: More values, range | Further values for experts, passed on as they are.
+func_comp_args: More values, motion | Further values for experts, passed on as they are.
+stabilize_comp_args: More values, steady noise | Further values for experts, passed on as they are.
+comp_args: More values, motion | Further values for experts, passed on as they are.
+flow_blur_args: More values, blur | Further values for experts, passed on as they are.
+bobber: First interpolation | Which method fills the missing lines before the averaging.
+postprocess: Repair afterwards | What is done with frames that stay combed.
+# single functions
+FillBorders.mode: Fill with | fillmargins repeats and smooths the edge, repeat copies the last pixels, mirror reflects the picture, fixborders blends.
+MosquitoNR.strength: Strength | How strongly the shimmer around edges is removed.
+MosquitoNR.restore: Detail given back | How much fine detail returns; 128 is all.
+CLAHE.limit: Contrast limit | How strongly contrast may be raised in one place.
+CLAHE.tiles: Tiles | Into how many parts the picture is divided.
+FluxSmoothT.temporal_threshold: Strength | How much a pixel may differ between frames and still be smoothed.
+RemoveGrain.mode: Method | 1 to 4 clip outliers, from weak to strong; 11 and 12 blur lightly; 17 clips gently along lines.
+VerticalCleaner.mode: Method | 1 takes the middle of three rows, 2 is gentler to detail.
+Limiter.tv_range: Video levels | Uses the limits of normal video.
+AnimDeblend.width: Width checked | In pixels.
+vfm.block: Block size | Size of the blocks used for the decision.
+vdecimate.block: Block size | Size of the blocks used for the decision.
+sivtc.pattern: Position in the pattern | Which frame of the group of five begins the pattern, from 0 to 4.
+sivtc.ivtc_cycle: Kind of pattern | Length of the repeating pattern.
+SelectEvery.cycle: Group length | How many frames form a group.
+SelectEvery.offsets: Frames kept | Which frames of each group are kept, counted from 0.
+AddBorders.color: Border colour | One value per plane.
+Levels.gamma: Gamma | Above 1 lightens the middle tones, below 1 darkens them.
+grayworld.cc: Adapt colours | How the correction is applied.
+ReduceFlicker.strength: Strength | 1 to 3: how many frames around are compared.
+DotKillS.iterations: Strength | How often the filter runs. More removes more dots and softens the colour edges.
+GaussBlur.sigma: Blur | Size of the blur. 0.5 is hardly visible, 3 is strong.
+Bilateral.radius: Reach | How far away pixels are looked at.
+# names that mean something else in these functions
+resample.h: Height | In pixels.
+resample.scale: Scale | Factor for the size of the picture.
+F3kdb.y: Brightness threshold | How large steps in the brightness may be to be smoothed. Higher removes more banding and more detail.
+F3kdb.range: Reach | How many pixels away the samples are taken. Larger smooths wider bands.
+Deband.range: Reach | How many pixels away the samples are taken. Larger smooths wider bands.
+Cube.range: Level range | 0 for full, 1 for limited (normal video).
+EEDI3.gamma: Steadiness | How much neighbouring pixels are pushed towards the same direction. Higher is calmer.
+EEDI3H.gamma: Steadiness | How much neighbouring pixels are pushed towards the same direction. Higher is calmer.
+EEDI3AA.gamma: Steadiness | How much neighbouring pixels are pushed towards the same direction. Higher is calmer.
+DFTTest.alpha: Noise share | How the strength is worked out from the noise samples.
+FFT3D.beta: Noise left in | 1 removes all noise that is found; higher leaves some, which looks more natural.
+FFT3D.l: Crop left | Pixels at the left that are not filtered.
+FFT3D.t: Crop top | Pixels at the top that are not filtered.
+FFT3D.r: Crop right | Pixels at the right that are not filtered.
+FFT3D.b: Crop bottom | Pixels at the bottom that are not filtered.
+CCD.scale: Sample distance | How far apart the sample points are. For larger pictures use a larger value.
+AverageFrames.scale: Divisor | The sum is divided by this. Empty: the sum of the weights.
+F2QBlur.x: Blur sideways | How strong the blur is sideways.
+F2QBlur.y: Blur vertically | How strong the blur is vertically.
+F2QSharp.x: Blur sideways | Size of the horizontal blur that is to be undone.
+F2QSharp.y: Blur vertically | Size of the vertical blur that is to be undone.
+MBlur.x: Length sideways | How long the motion is sideways.
+MBlur.y: Length vertically | How long the motion is vertically.
+SangNom.order: Lines kept | Which lines stay as they are: 0 averages both ways, 1 keeps the top ones, 2 the bottom ones.
+Grid.color: Colour of the fine lines | Three values, from 0 to 255.
+Grid.style: Line style | How the lines are drawn.
+# modes and the rest, function by function
+Cnr4.mode: Treatment of each plane | Three letters, for brightness and both colours: o treats wide differences, x narrow ones.
+Cnr4.sense: Sensitivity | How much each plane may differ over time and still count as noise.
+Cnr4.str: Strength | How strongly each plane is smoothed.
+Cnr4.pow: Curve | How quickly the effect fades with larger differences.
+DegrainMedian.mode: Strength | 0 is the strongest, 5 the gentlest.
+Deen.mode: Method | c averages, a weighs near pixels more, w works by weights; 2d uses one frame, 3d three frames.
+Deen.scd: Scene change threshold | How large the change must be to count as a new scene.
+Deen.minimum: Smallest effect | Lower limit of the smoothing.
+DeblockPP7.mode: Way of deciding | 0 hard cuts more, 1 soft is gentler, 2 is between them.
+VagueDenoiser.method: Way of cutting | 0 hard, 1 soft, 2 in between; soft removes more and looks smoother.
+FaeryDust.mode: Variant | Which variant of the cleaning is used.
+GoldDust.mode: Variant | Which variant of the cleaning is used.
+PixieDust.mode: Variant | Which variant of the cleaning is used.
+SpaceDust.mode: Variant | Which variant of the cleaning is used.
+TemporalSoften2.mode: Mode | Leave on auto.
+LGhost.mode: Kind of ghost | 1 is a copy of brightness, 2 an edge, 3 and 4 the same before the picture. One value per ghost.
+LGhost.intensity: Strength | From -128 to 127 for each ghost; negative values remove a dark one.
+LGhost.shift: Distance | How many pixels away each ghost lies.
+FixFades.mode: Method | How the brightness of the two half pictures is made equal: 0 meets in the middle, 1 raises the darker one, 2 lowers the brighter one.
+AnimDeblend.mode: Mode | How the blended frames are treated.
+AnimDeblend.unghost: Remove ghosts | Takes the remains of neighbouring frames out.
+AnimDeblend.fill: Fill in | How frames that cannot be recovered are replaced.
+AnimDeblend.rho: Smoothness | How much the solution is held back. Higher is softer and safer.
+AnimDeblend.minweight: Smallest share | A frame with less than this share is not recovered.
+AnimDeblend.switch: Cost of switching | How readily the pattern may change.
+AnimDeblend.kappa: Tolerance | How exactly the blend must fit.
+AnimDeblend.block: Block size | Size of the blocks that are compared.
+CDEF.pri_strength: Strength along the edges | How strongly ringing beside an edge is removed.
+CDEF.sec_strength: Strength across | How strongly the other directions are smoothed.
+CDEF.pri_damping: Damping along the edges | Higher treats larger differences too.
+CDEF.sec_damping: Damping across | Higher treats larger differences too.
+DCTFilter.factors: Strength by detail | Eight numbers from 0 to 1, from coarse to fine. A low last number removes the finest noise.
+RealCUGAN.prepadding: Extra edge | Pixels added around each tile against visible seams.
+RealCUGAN.syncgap: Match the tiles | How exactly tiles are adapted to each other: 0 not, 3 most.
+ACUpscale.processor: Calculated by | cpu, opencl or cuda.
+AutoGamma.sc2th: Second scene threshold | How different a pixel must be to count as changed.
+AutoGamma.sc2Perc: Second scene share | How many percent must have changed to count as a new scene.
+AutoLevels.sc2th: Second scene threshold | How different a pixel must be to count as changed.
+AutoLevels.sc2Perc: Second scene share | How many percent must have changed to count as a new scene.
+Add.type: Kind of noise | Shape of the noise.
+BilateralDither.flat: Flat parts | How strongly flat parts are kept flat.
+BilateralDither.wmin: Smallest weight | Below this, more of the surroundings is used.
+BilateralDither.subspl: Points used | Uses only some of the points. Higher is faster and rougher.
+Bilateral.algorithm: Method | 0 chooses by itself, 1 is fast for large areas, 2 is exact.
+Bilateral.PBFICnum: Fineness of the fast method | More is more exact and slower.
+Bilateral.tune: Speed tuning | Internal tuning for the graphics card. Not visible.
+Deband.tune: Speed tuning | Internal tuning for the graphics card. Not visible.
+EEDI3.tune: Speed tuning | Internal tuning for the graphics card. Not visible.
+EEDI3H.tune: Speed tuning | Internal tuning for the graphics card. Not visible.
+GaussBlur.tune: Speed tuning | Internal tuning for the graphics card. Not visible.
+NLMeans.tune: Speed tuning | Internal tuning for the graphics card. Not visible.
+Deband.thr1: Threshold, largest difference | How far the furthest sample may differ.
+Deband.thr2: Threshold, middle | How far the middle of opposite samples may differ.
+F3kdb.y_1: Brightness, largest difference | How far the furthest brightness sample may differ.
+F3kdb.cb_1: Blue, largest difference | How far the furthest blue sample may differ.
+F3kdb.cr_1: Red, largest difference | How far the furthest red sample may differ.
+F3kdb.y_2: Brightness, middle | How far the middle of opposite brightness samples may differ.
+F3kdb.cb_2: Blue, middle | How far the middle of opposite blue samples may differ.
+F3kdb.cr_2: Red, middle | How far the middle of opposite red samples may differ.
+F3kdb.output_sample_type: Kind of values | Whole numbers or decimals in the result.
+Dither.bitdepth: Bits per value | Depth of the result.
+Dither.sample_type: Kind of values | 0 whole numbers, 1 decimals.
+bitdepth.tpdfo: Softer pattern | Uses a triangular spread for the pattern.
+bitdepth.tpdfn: Softer noise | Uses a triangular spread for the noise.
+matrix2020cl.full: Full range | Whether the YUV side uses the full range.
+matrix.mat: Colour matrix | Which matrix to convert with: 601, 709, 2020 and others.
+matrix.mats: Colour matrix of the source | The same, only for the source.
+matrix.matd: Colour matrix of the result | The same, only for the result.
+matrix.coef: Own numbers | Twelve numbers of a matrix of your own.
+matrix.col_fam: Kind of colour | Whether the result is RGB or YUV.
+matrix.singleout: Only one plane | Calculates only this plane; -1 is all.
+primaries.rs: Red of the source | Two numbers, the position on the colour chart.
+primaries.gs: Green of the source | Two numbers, the position on the colour chart.
+primaries.bs: Blue of the source | Two numbers, the position on the colour chart.
+primaries.ws: White of the source | Two numbers, the position on the colour chart.
+primaries.rd: Red of the result | Two numbers, the position on the colour chart.
+primaries.gd: Green of the result | Two numbers, the position on the colour chart.
+primaries.bd: Blue of the result | Two numbers, the position on the colour chart.
+primaries.wd: White of the result | Two numbers, the position on the colour chart.
+primaries.prims: Basic colours of the source | By name, for example 709 or 2020.
+primaries.primd: Basic colours of the result | By name, for example 709 or 2020.
+primaries.wconv: Adapt the white point | Keeps white neutral.
+transfer.transs: Brightness curve of the source | By name, for example 709, 2084 or hlg.
+transfer.transd: Brightness curve of the result | By name, for example 709, 2084 or hlg.
+transfer.cont: Contrast | Multiplies the brightness in linear light.
+transfer.gcor: Gamma | Above 1 lightens the middle tones.
+transfer.logceis: Camera sensitivity of the source | ISO value, only for camera curves.
+transfer.logceid: Camera sensitivity of the result | ISO value, only for camera curves.
+transfer.blacklvl: Black level | Light added to black.
+transfer.sceneref: Light of the scene | Counts the light at the camera instead of that of the screen.
+transfer.lb: Screen black | In nits.
+transfer.lw: Screen white | In nits.
+transfer.lws: Screen white, source | In nits.
+transfer.lwd: Screen white, result | In nits.
+transfer.ambient: Room light | In nits.
+transfer.match: White matching | How white of the two curves is matched.
+transfer.gy: Gamma on the brightness | Keeps the colours when changing the gamma.
+transfer.sig_c: Curve contrast | Only for the sigmoid curve.
+transfer.sig_t: Curve middle | Only for the sigmoid curve.
+histluma.full: Full range | Whether the brightness uses the full range.
+histluma.amp: Amplification | How strongly the steps are enlarged.
+TextSub.vfr: Timecodes | Path of a timecodes file for a variable frame rate.
+TextSub.frame_width: Canvas width | Width the subtitles are placed in.
+TextSub.frame_height: Canvas height | Height the subtitles are placed in.
+TextSub.set_default_storage_size: Use the video's size | Assumes the video's size when the file does not state one.
+TextSub.colorspace: Colour matrix | Which matrix the subtitle colours use.
+Subtitle.vfr: Timecodes | Path of a timecodes file for a variable frame rate.
+Subtitle.frame_width: Canvas width | Width the text is placed in.
+Subtitle.frame_height: Canvas height | Height the text is placed in.
+Subtitle.set_default_storage_size: Use the video's size | Assumes the video's size.
+Subtitle.colorspace: Colour matrix | Which matrix the text colours use.
+FrameProp.vfr: Timecodes | Path of a timecodes file for a variable frame rate.
+FrameProp.frame_width: Canvas width | Width the text is placed in.
+FrameProp.frame_height: Canvas height | Height the text is placed in.
+FrameProp.set_default_storage_size: Use the video's size | Assumes the video's size.
+FrameProp.colorspace: Colour matrix | Which matrix the text colours use.
+ImageFile.id: Track | Which track of the subtitle file.
+ImageFile.palette: Colours | Replacement for the colours of the file.
+ImageFile.gray: Without colour | Draws the subtitles in grey.
+ImageFile.flatten: Merge | Joins subtitles that show at the same time.
+TCanny.mode: Result | 0 thin edges, 1 strength of the edges, -1 only the blur.
+TCanny.op: Edge formula | Which formula finds the edges.
+TCanny.backend: Calculated by | Which part of the computer does the work.
+Compress.codec: Codec | Whose compression damage is imitated.
+Compress.qscale: Compression | Higher is worse.
+Compress.quality: Quality | Higher is better.
+Compress.dc_prec: Precision of flat blocks | More bits give smoother areas.
+CombMaskMT.thY1: Lower limit | Comb lines weaker than this are ignored.
+CombMaskMT.thY2: Upper limit | Comb lines stronger than this count fully.
+deband_detail_mask.rxsigma: Softness of the detail search | Three strengths, from fine to coarse.
+deband_detail_mask.pf_sigma: Blur beforehand | Softens the picture first, so that noise does not count as detail.
+deband_detail_mask.rg_mode: Clean-up of the mask | Which RemoveGrain method cleans it.
+detail_mask_neo.rg_mode: Clean-up of the mask | Which RemoveGrain method cleans it.
+detail_mask.minmax: Area for fine detail | How far around a pixel detail is looked for.
+detail_mask.edge: Edge finder | Which method finds the edges.
+Dpid.lambda: Detail kept | 0 averages; higher favours pixels that differ. 1 is normal.
+Dpid.read_chromaloc: Trust the colour position | Uses the colour position marked in the file.
+DFTTest.window: Window | Shape of the soft edge of the blocks, as a list of numbers.
+DFTTest.filter_type: Filter formula | How a component counted as noise is reduced.
+DFTTest.zero_mean: Leave the average alone | Takes the average out first, so that brightness does not shift.
+DFTTest.window_freq: Window in frequencies | List of numbers that goes with the window.
+DFTTest.dither_seed: Random pattern | Changes the pattern of the dithering.
+Checkmate.tmax: Limit over time | The most a pixel may be smoothed over time.
+Checkmate.tthr2: Threshold over two frames | How much a pixel may differ two frames away.
+TDecimate.mode: Way of dropping | 0 drops the most similar frame of each group; the other modes suit special patterns or a given rate.
+TDecimate.rate: Frame rate wanted | Only for the modes that go by rate.
+TDecimate.hybrid: Mixed material | How parts that are true video are treated.
+TDecimate.vidDetect: How video is found | By which signs true video is recognised.
+TDecimate.conCycle: Groups needed for video | How many groups in a row must look like video.
+TDecimate.conCycleTP: Groups needed, second pass | The same for two passes.
+TDecimate.output: Measurements file | Path of a text file that is written.
+TDecimate.input: Measurements to use | Path of a text file from an earlier pass.
+TDecimate.tfmIn: Matches to use | Path of the text file written by TFM.
+TDecimate.mkvOut: Timecodes file | Path of the timecodes that are written.
+TDecimate.nt: Noise tolerance | Differences up to this count as noise.
+TDecimate.vfrDec: Choice of the frame | Which frame of a repeat is dropped.
+TDecimate.batch: Several files | For scripted use; leave it on auto.
+TDecimate.tcfv1: Older timecodes | Writes the older timecode format.
+TDecimate.se: Allow other sizes | Skips a check of the settings.
+TDecimate.exPP: Repair done elsewhere | Tells that combed frames are repaired later.
+TDecimate.maxndl: Frames in a row | How many frames in a row may stay without a drop.
+TDecimate.m2PA: Exact pattern | Holds on to the pattern in the mode with two passes.
+TDecimate.denoise: Smooth before comparing | Prevents noise from hiding repeats.
+TDecimate.noblend: Do not blend | Drops frames of video parts instead of mixing them.
+TDecimate.ssd: Squared differences | Counts large differences more.
+TDecimate.hint: Use marks by TFM | Reads what TFM noted on the frames.
+TDecimate.sdlim: Distance between drops | How many frames must lie between two drops.
+TDecimate.orgOut: Frame list | Path of a list of the original frame numbers.
+VDecimate.dryrun: Only measure | Notes which frames would go, without dropping any.
+EEDI2.lthresh: Smoothness limit | How even the edge direction must be.
+EEDI2.vthresh: Variation limit | How much surroundings must vary to count as an edge.
+EEDI2.estr: Thinning | How sparse an edge must be to be removed from the mask.
+EEDI2.dstr: Widening | How dense an edge must be to be filled in.
+EEDI2.maxd: Largest slant | How far sideways a line may run between two rows.
+EEDI2.map: Show the edge map | 0 gives the picture; the others show intermediate steps.
+EEDI2.nt: Noise tolerance | Differences up to this count as noise.
+EEDI2.pp: Repair | Checks doubtful lines again; 0 is off.
+TFM.mode: Matching strategy | From 0, only two choices per frame, to 7; higher tries more and may jerk.
+TFM.input: Matches to use | Path of a text file from an earlier pass.
+TFM.output: Matches file | Path of a text file that is written.
+TFM.outputC: Combed frames file | Path of a list of frames that stay combed.
+TFM.slow: Careful comparison | Looks more closely when choosing fields.
+TFM.cNum: Combed pixels for a scene | How many combed pixels make a new scene suspicious.
+TFM.d2v: D2V file | Path of a file by DGIndex, with the marks of a DVD.
+TFM.ovrDefault: Standard override | What applies to frames the override file does not name.
+TFM.flags: Use the DVD marks | How the marks of the D2V file are used.
+TFM.micmatching: Clean-up of scene changes | When to try other matches around scene cuts.
+TFM.trimIn: Trim file | Path of a file that says which frames were cut.
+TFM.hint: Write marks | Notes the decisions for TDecimate.
+TFM.batch: Several files | For scripted use; leave it on auto.
+TFM.ubsco: Two frames at cuts | Uses the scene search for the match u or b.
+TFM.mmsco: Main match at cuts | Lets the clean-up apply only at scene cuts.
+VFM.mode: Matching strategy | From 0, only two choices per frame, to 5; higher tries more and may jerk.
+IT.fps: Frame rate wanted | 24 for film, 30 for video.
+IT.pthreshold: Combing sensitivity | From when on a frame counts as combed.
+IT.ref: Reference field | Which half picture the choice starts from.
+IT.diMode: Repair of combed frames | How frames that stay combed are repaired.
+SmoothFps_NVOF.fps: Frame rate wanted | For example 60.
+FFT3D.pframe: Noise sample, frame | Frame that shows only noise.
+FFT3D.px: Noise sample, sideways | Block with only noise.
+FFT3D.py: Noise sample, vertical | Block with only noise.
+FFT3D.pshow: Show the noise sample | Marks the block that is used.
+FFT3D.pcutoff: Noise sample, range | From which fineness on the sample is used.
+FFT3D.pfactor: Noise sample, strength | 0 is off; 1 uses the sample fully.
+FFT3D.cache_frames: Frames kept | How many finished frames stay in memory. Only affects speed.
+FFT3D.cache_mb: Memory for them | In megabytes. Only affects speed.
+FFT3D.measure: Speed test | Tries which calculation is fastest at the start.
+FFT3D.kalman_warmup: Frames beforehand | How many earlier frames are calculated when jumping in the video.
+Frfun7.l: Strength over all | How different places may be and still be mixed.
+Frfun7.t: Strength, brightness | How strongly the brightness is cleaned.
+Frfun7.tuv: Strength, colour | How strongly the colour is cleaned.
+Frfun7.p: Method | Which passes are made.
+Frfun7.tp1: Strength, second pass | How strongly the second pass cleans.
+Frfun7.r1: Reach, second pass | In pixels.
+Scan.statsfile: Measurements file | Path of the file that is written for ExBlend.
+ExBlend.statsfile: Measurements file | Path of the file written by the search.
+ExBlend.pal: European video | For film shown at 25 frames per second.
+ExBlend.lockthresh: Pattern certainty | How clear the pattern must be to be followed.
+ExBlend.ithresh: Combing sensitivity | From when on a frame counts as combed.
+ExBlend.fullscan: Whole file first | Looks at everything before starting.
+ExBlend.compat: Old behaviour | Works as earlier versions did.
+ExBlend.override: Decisions by hand | Path of a text file.
+ExBlend.disp: Show information | Writes the decisions on the picture.
+ExBlend.compub: Compare both ways | Compares earlier and later fields.
+ExBlend.decimate: Drop repeats | Removes the repeated frames as well.
+ExBlend.decompix: Repeat, pixel threshold | How much a pixel must differ to count.
+ExBlend.decclpix: Repeat, block threshold | How many pixels in a block must differ.
+ExBlend.decfile: Drop list | Path of a file that names the frames to drop.
+ExBlend.logfile: Log file | Path of a text file that is written.
+FreezeFrames.replacement: Shown instead | Number of the frame that is shown for the whole stretch.
+Interleave.extend: Repeat the last frame | Fills up the shorter clip.
+RemapFrames.mappings: List of frames | Which frame is shown where, for example "[0 50] 10".
+RemapFramesSimple.mappings: List of frames | One source frame number for each frame.
+Remf.mappings: List of frames | Which frame is shown where.
+Remfs.mappings: List of frames | One source frame number for each frame.
+VFRToCFR.timecodes: Timecodes | Path of the timecodes file.
+VFRToCFR.drop: Drop frames | Leaves out frames when there are too many.
+SetFieldBased.value: Marked as | 0 progressive, 1 bottom field first, 2 top field first.
+ShufflePlanes.colorfamily: Kind of colour | How the planes are to be read afterwards.
+PEMVerifier.upper: Highest allowed | One value per plane.
+PEMVerifier.lower: Lowest allowed | One value per plane.
+PlaneAverage.exclude: Values ignored | List of values that do not count.
+PlaneMinMax.minthr: Dark part ignored | Share of the darkest pixels that does not count.
+PlaneMinMax.maxthr: Bright part ignored | Share of the brightest pixels that does not count.
+Limiter.mask: Limit the mask | Treats the values as a mask, from 0 to full.
+Shader.shader: Shader file | Path of the .glsl file.
+Shader.shader_s: Shader text | The shader itself, instead of a file.
+Shader.chroma_loc: Position of the colour samples | Where the coarser colour samples sit.
+Resample.min_luma: Darkest level | In nits; only for HDR.
+RGB2OPP.sample: Kind of values | 0 whole numbers, 1 decimals.
+NNEDI3.coopvec: Fast matrix units | Uses special units of the graphics card. Only affects speed.
+NNEDI3.transpose_first: Turn first | Works on the turned picture; only useful when enlarging.
+nnedi3.x_nnedi3_weights_bin: Weights file | Path of the file with the trained network.
+KNLMeansCL.mode_9_to_15bits: Way of storing | Internal storage for these depths. Not visible.
+pre_aa.sharpener: Sharpener | Which filter sharpens the lines.
+pre_aa.antialiaser: Smoothing method | Which filter smooths jagged lines.
+pre_aa.transpose_first: Turn first | Works on the turned picture first.
+pre_aa.direction: Direction | Which lines are treated: horizontal, vertical or both.
+grow_mask.coords: Shape | In which directions the mask grows.
+grow_mask.multiply: Amplification | Multiplies the mask afterwards.
+limited_linemask.detail_sigmas: Strengths, detail | How finely detail is looked for.
+limited_linemask.edgemasks: Edge finders | Which methods find the lines.
+luma_credit_mask.draft: Quick version | Faster and rougher.
+range_mask.radc: Reach, colour | In pixels, for the colour.
+texture_mask.rady: Reach, brightness | In pixels, for the brightness.
+texture_mask.radc: Reach, colour | In pixels, for the colour.
+texture_mask.stages: Steps | How often the mask is widened and by how much.
+ringing_mask.thmi: Edges from | Edges weaker than this do not count.
+ringing_mask.thma: Edges fully from | Edges stronger than this count fully.
+ringing_mask.thlimi: Texture from | Texture weaker than this does not count.
+ringing_mask.thlima: Texture fully from | Texture stronger than this counts fully.
+ringing_mask.credit_mask: Protected parts | A mask of parts to leave alone, for example text.
+simple_detail_mask.brz_a: Cut-off, detail | Mask values below this become 0.
+simple_detail_mask.brz_b: Cut-off, edges | Mask values below this become 0.
+Detect.interval_h: Measuring step sideways | Looks at every so many pixels. More is faster and rougher.
+Detect.interval_v: Measuring step vertically | Looks at every so many rows. More is faster and rougher.
+Detect.log: Log file | Path of a text file that is written.
+Scxvid.log: Log file | Path of a text file that is written.
+Scxvid.use_slices: Split the picture | Works on parts at the same time. Only affects speed.
+aBlur.type: Kind of blur | 0 uses a wide blur, 1 a narrow one that is more exact.
+aSobel.mask: Edge map | How the edge map is made.
+aWarpSharp.blurlevel: Blur | How often the edge map is smoothed.
+aWarpSharp.cm: Treatment of the colour | How the colour planes follow the brightness.
+aWarpSharp.bm: Blur shape | How the edge map is smoothed.
+aWarpSharp.original: Original behaviour | Works as the first version did.
+aWarpSharp2.type: Kind of blur | 0 uses a wide blur, 1 a narrow one that is more exact.
+aWarpSharp2.mask: Edge map | How the edge map is made.
+# DeFreq: up to four patterns
+DeFreq.fx: Pattern, sideways | Horizontal frequency of the disturbing pattern, in percent.
+DeFreq.fy: Pattern, vertical | Vertical frequency of the disturbing pattern, in percent.
+DeFreq.dx: Width sideways | How wide around that frequency is searched.
+DeFreq.dy: Width vertical | How wide around that frequency is searched.
+DeFreq.sharp: Cut-off | How strong the pattern must be to be removed.
+DeFreq.cutx: Cut everything above, sideways | Removes all finer detail than this, in percent.
+DeFreq.cuty: Cut everything above, vertical | Removes all finer detail than this, in percent.
+DeFreq.measure: Speed test | Tries which calculation is fastest at the start.
+# HDR conversion of vszip
+Tonemap.visualize_lut: Show the curve | Draws the conversion curve on the picture.
+Tonemap.black_cutoff: Darkest level kept | Everything darker becomes black.
+Tonemap.lut_size: Fineness of the curve | More is more exact. Hardly visible.
+Tonemap.mastering_clip: Limit to the master | Cuts values above what the mastering screen could show.
+Tonemap.film_strength: Film look | How strongly a film-like curve is mixed in.
+Tonemap.inverse_tone_mapping: Also expand | Widens the range when the target is brighter.
+Tonemap.knee_adaptation: Knee, adaptation | How much the bend of the curve follows the scene.
+Tonemap.knee_minimum: Knee, lowest | Lowest place of the bend.
+Tonemap.knee_maximum: Knee, highest | Highest place of the bend.
+Tonemap.knee_default: Knee, normal | Place of the bend when nothing was measured.
+Tonemap.knee_offset: Knee, shift | Moves the bend.
+Tonemap.slope_tuning: Slope | How steep the curve is.
+Tonemap.slope_offset: Slope, shift | Moves the slope.
+Tonemap.spline_contrast: Contrast of the spline curve | Higher is harder.
+Tonemap.reinhard_contrast: Contrast of the Reinhard curve | Higher is harder.
+Tonemap.linear_knee: Straight part | Up to where the curve stays straight.
+Tonemap.gamut_expansion: Also expand colours | Uses the wider colours of the target.
+Tonemap.lut3d_size: Fineness of the colour table | More is more exact and slower to prepare.
+Tonemap.lut3d_tricubic: Smooth table | Uses a smoother calculation between the entries.
+Tonemap.perceptual_deadzone: Colours left alone | Share of the range that is not changed.
+Tonemap.perceptual_strength: Strength of the colour fit | How strongly colours are drawn into the range.
+Tonemap.colorimetric_gamma: Colour gamma | Fine tuning of the colour fit.
+Tonemap.softclip_knee: Soft limit, start | Where the soft limiting begins.
+Tonemap.softclip_desat: Soft limit, paleness | How much colours pale at the limit.
+Tonemap.cache_frame: Keep the frame | Reuses the last frame. Only affects speed.
+# vcm: experimental filters that work on rows and frequencies
+F2QBlur.line: In a line | Blurs along a line, as motion does.
+F2QSharp.line: In a line | Undoes a blur along a line, as from motion.
+F2QSharp.wn: Noise held back | Higher avoids strengthening noise, and sharpens less.
+F2QSharp.frad: Cut-off | Up to which fineness the filter works.
+F2QSharp.ham: Soft cut-off | Ends the filter gradually, against ringing.
+F2QSharp.rgb: Colours treated | Three switches for red, green and blue.
+F2QSharp.yuv: Planes treated | Three switches for brightness and both colours.
+F2Quiver.frad: Frequency range | Which frequencies are treated.
+F2Quiver.ham: Soft cut-off | Ends the filter gradually, against ringing.
+F2Quiver.test: Test view | Shows the frequencies instead of the picture.
+F2Quiver.morph: Homomorphic | Works on the logarithm; evens out uneven light.
+F2Quiver.fspec: Filter list | Kind, strength and place of each filter.
+F2QLimit.grid: Grid | Size of the areas that are compared.
+F2QLimit.inner: Centre left alone | Frequencies nearer than this are not treated.
+F2QLimit.warn: Warn | Reports when a place in the list is wrong.
+F2QLimit.fspec: Places | List of the frequencies to limit.
+F1QClean.span: Range | How many neighbouring frequencies are compared.
+F1QClean.fromf: From frequency | Lowest frequency treated.
+F1QClean.upto: To frequency | Highest frequency treated.
+F1QLimit.span: Range | How many neighbouring frequencies are compared.
+F1QLimit.freqs: Frequencies | List of the frequencies to limit.
+F1Quiver.morph: Homomorphic | Works on the logarithm; evens out uneven light.
+F1Quiver.custom: Own filter | Uses the list of numbers as it is.
+F1Quiver.test: Test view | Shows the frequencies instead of the picture.
+F1Quiver.strow: First row | Row where the test begins.
+F1Quiver.nrows: Rows | How many rows are averaged in the test.
+Amp.useclip: Use a second clip | Takes the neighbours from another clip.
+Amp.connect4: Four neighbours | Uses four neighbours instead of eight.
+Amp.sh: Shift | How strongly differences are raised.
+Amp.sm: Lower limit | Smallest difference treated.
+Circles.xo: Centre, sideways | In pixels.
+Circles.yo: Centre, vertical | In pixels.
+Circles.frad: Radius of the frame | In pixels.
+Circles.cint: Distance of the circles | In pixels.
+Circles.dots: Dots | Draws dots instead of lines.
+Circles.rgb: Colour | Three values, from 0 to 255.
+Circles.dim: Darken the picture | How much the picture is dimmed behind the lines.
+DeBarrel.abc: Correction values | Three numbers: how strongly the edges are pulled in or pushed out.
+DeBarrel.method: Direction | Which of the two formulas is used.
+DeBarrel.pin: Pincushion | On for edges bent inwards, off for edges bent outwards.
+DeBarrel.q: Quality | How pixels are interpolated: 1 nearest, 2 linear, 3 and 4 cubic.
+DeBarrel.test: Test pattern | Draws a grid that shows the correction.
+DeBarrel.dots: Dots | Distance of the dots in the test pattern.
+DeBarrel.dim: Darken the picture | How much the picture is dimmed behind the test pattern.
+Fisheye.method: Kind of lens | Which formula describes the lens.
+Fisheye.xo: Centre, sideways | In pixels.
+Fisheye.yo: Centre, vertical | In pixels.
+Fisheye.frad: Radius of the picture | Of the fisheye circle, in pixels.
+Fisheye.sqr: Square result | Fills a square instead of a circle.
+Fisheye.rix: Radius of the result | In pixels.
+Fisheye.fov: Angle of view | In degrees.
+Fisheye.test: Test pattern | Draws a pattern that shows the correction.
+Fisheye.dim: Darken the picture | How much the picture is dimmed behind the test pattern.
+Fisheye.q: Quality | How pixels are interpolated: 1 nearest, 2 linear, 3 and 4 cubic.
+Fisheye.dots: Dots | Distance of the dots in the test pattern.
+Fan.span: Range | How many pixels are averaged.
+Fan.edge: Edge limit | Larger steps count as edges and stay as they are.
+Fan.plus: Raised by | How much is added above the average.
+Fan.minus: Lowered by | How much is taken away below the average.
+GBlur.ksize: Size | Width of the blur, in pixels; an odd number.
+GBlur.sd: Strength | Spread of the blur.
+Grid.lineint: Distance of the lines | In pixels.
+Grid.bold: Every so many lines, bold | Which lines are thicker.
+Grid.vbold: Every so many lines, very bold | Which lines are thickest.
+Grid.bcolor: Colour of the bold lines | Three values, from 0 to 255.
+Grid.vbcolor: Colour of the very bold lines | Three values, from 0 to 255.
+Hist.type: Method | How the brightness is redistributed.
+Hist.table: Curve | Pairs of numbers for a curve of your own.
+Hist.mf: Merge | How much of the new result is mixed in, in percent.
+Hist.window: Local area | Size of the area each pixel is compared with; 0 uses the whole picture.
+Jitter.type: Pattern | How the rows are moved.
+Jitter.jmax: Largest shift | In pixels.
+Jitter.dense: Share of rows | How many rows are moved.
+Jitter.wl: Wave length | In rows.
+Jitter.stat: Standing still | Keeps the same pattern in every frame.
+Jitter.speed: Speed | How quickly the pattern moves.
+DeJitter.jmax: Largest shift | How far rows may be shifted, in pixels.
+DeJitter.wsyn: Signal width | Width of the sync area at the left edge.
+Mean.grid: Area | Size of the area that is averaged, in pixels.
+Mean.tol: Tolerance | Pixels that differ more do not count.
+Median.maxgrid: Largest area | In pixels.
+MBlur.type: Shape | A line, a curve or a circle.
+SaltPepper.tol: Tolerance | How much a pixel may differ from its surroundings.
+SaltPepper.avg: Average | Replaces by the average instead of the nearest value.
+StepFilter.add: Threshold | How strong a step must be.
+StepFilter.boost: Boost | Raises the contrast of the result.
+StepFilter.segmenthor: Along rows | Looks for steps sideways.
+StepFilter.segmentvert: Along columns | Looks for steps vertically.
+Variance.lx: Area, left | Of a part with only noise, in pixels.
+Variance.wd: Area, width | Of a part with only noise, in pixels.
+Variance.ty: Area, top | Of a part with only noise, in pixels.
+Variance.fn: Frame | Frame that shows this part.
+Variance.xgrid: Window width | In pixels.
+Variance.ygrid: Window height | In pixels.
+Veed.str: Strength | How strongly edges are raised.
+Veed.plimit: Limit upwards | The most a pixel may become brighter.
+Veed.mlimit: Limit downwards | The most a pixel may become darker.
+Pattern.type: Pattern | Which test pattern is drawn.
+Pattern.orient: Direction | How the pattern lies.
+Pattern.spk: Spikes | How many spikes the star has.
+Pattern.spike: Spike length | How long the spikes are.
+Pattern.wl: Wave length | In pixels.
+Pattern.stat: Standing still | Keeps the pattern in place.
+Pattern.overlay: Strength over the picture | How strongly the pattern covers it.
+Pattern.bgr: Colour | Three values: blue, green and red.
+Neural.txt: Weights as text | Stores the learned weights as text.
+Neural.fname: Weights file | Path of the file for the learned weights.
+Neural.xpts: Area width | How many pixels the network sees sideways.
+Neural.ypts: Area height | How many pixels the network sees vertically.
+Neural.tlx: Training area, left | In pixels.
+Neural.tty: Training area, top | In pixels.
+Neural.trx: Training area, right | In pixels.
+Neural.tby: Training area, bottom | In pixels.
+Neural.iter: Training rounds | More learns better and takes longer.
+Neural.bestof: Attempts | How many trainings are tried.
+Neural.wset: Weights | Which set of weights is used.
+Neural.rgb: Colours treated | Three switches for red, green and blue.
+DeFreq.fx2: Pattern 2, sideways | The same for pattern 2.
+DeFreq.fy2: Pattern 2, vertical | The same for pattern 2.
+DeFreq.dx2: Width sideways, pattern 2 | The same for pattern 2.
+DeFreq.dy2: Width vertical, pattern 2 | The same for pattern 2.
+DeFreq.sharp2: Cut-off, pattern 2 | The same for pattern 2.
+DeFreq.fx3: Pattern 3, sideways | The same for pattern 3.
+DeFreq.fy3: Pattern 3, vertical | The same for pattern 3.
+DeFreq.dx3: Width sideways, pattern 3 | The same for pattern 3.
+DeFreq.dy3: Width vertical, pattern 3 | The same for pattern 3.
+DeFreq.sharp3: Cut-off, pattern 3 | The same for pattern 3.
+DeFreq.fx4: Pattern 4, sideways | The same for pattern 4.
+DeFreq.fy4: Pattern 4, vertical | The same for pattern 4.
+DeFreq.dx4: Width sideways, pattern 4 | The same for pattern 4.
+DeFreq.dy4: Width vertical, pattern 4 | The same for pattern 4.
+DeFreq.sharp4: Cut-off, pattern 4 | The same for pattern 4.

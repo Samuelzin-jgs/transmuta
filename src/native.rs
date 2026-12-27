@@ -560,13 +560,15 @@ fn filters() -> Res<Value> {
     let err = |e: std::io::Error| e.to_string();
     let limits = include_str!("limits.txt");
     fs::write(dir.join("motor.py"), source).map_err(err)?;
+    let explain = include_str!("explain.txt");
     fs::write(dir.join("limits.txt"), limits).map_err(err)?;
+    fs::write(dir.join("explain.txt"), explain).map_err(err)?;
     let mtime = meta.modified().map_err(err)?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     fs::create_dir_all(r.join("config/vapoursynth")).map_err(err)?;
     let line = format!("{} = [{}, {}, \"{mtime}\"]\n", py(&vs.join("libvsscript.so").to_string_lossy()), py(&python.to_string_lossy()), py(&r.join("lib/libpython3.14.so").to_string_lossy()));
     fs::write(r.join("config/vapoursynth/vapoursynth.toml"), line).map_err(err)?;
     let mut h = DefaultHasher::new();
-    (source, limits, mtime).hash(&mut h);
+    (source, limits, explain, mtime).hash(&mut h);
     let cache = dir.join(format!("filtros-{:x}.json", h.finish()));
     if let Some(v) = fs::read(&cache).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         return Ok(v);
@@ -575,6 +577,11 @@ fn filters() -> Res<Value> {
     let v = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
     fs::write(cache, answer).map_err(err)?;
     Ok(v)
+}
+
+fn store(settings: &Value) -> Res<()> {
+    let file = settings_file();
+    fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, settings.to_string())).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 fn settings_file() -> PathBuf {
@@ -712,7 +719,7 @@ impl Native {
             for a in f["params"].as_array().into_iter().flatten() {
                 let (param, default) = (text(&a["name"]), text(&a["default"]));
                 let name = format!("vs{key}:{param}");
-                let label = param.replace("__", ": ").replace('_', " ");
+                let label = text(&a["label"]);
                 let mut tip = text(&a["tip"]);
                 if !default.is_empty() {
                     tip += &format!("\nDefault: {default}");
@@ -809,6 +816,8 @@ impl Native {
         self.insert(TAGS, p.done());
 
         let mut p = Page::default();
+        p.at(&["Config"], "Window");
+        p.flag("classic", "Classic layout (like Hybrid)", false, "Shows every tab and setting, arranged as in Hybrid, instead of the simple window.");
         p.at(&["Config"], "Output");
         p.text("folder", "Output folder", "", "Empty: the same as the file's.");
         p.text("suffix", "Name ending", " - converted", "");
@@ -1017,6 +1026,13 @@ impl Native {
                 self.put(CHAPTERS, "chapters", &list.join("; "));
             }
             (FILTER, "autoCrop") if value == "true" => self.auto_crop()?,
+            (CONFIG, "classic") => {
+                if !self.saved.is_object() {
+                    self.saved = Value::Object(Default::default());
+                }
+                self.saved[CONFIG]["classic"] = value.into();
+                store(&self.saved)?;
+            }
             _ => {}
         }
         Ok(())
@@ -1035,8 +1051,7 @@ impl Native {
             let keep = fields.iter().filter(|f| !per_file(m, &f.name)).map(|f| (f.name.clone(), Value::from(f.value.clone())));
             all.insert(m.clone(), Value::Object(keep.collect()));
         }
-        let file = settings_file();
-        fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, Value::Object(all).to_string())).map_err(|e| format!("{}: {e}", file.display()))
+        store(&Value::Object(all))
     }
 
     fn load(&mut self, path: &Path, stream: usize) -> Res<()> {
@@ -1047,6 +1062,7 @@ impl Native {
         if let Some(f) = self.models.get_mut(MAIN).and_then(|l| l.iter_mut().find(|f| f.name == "videoStream")) {
             f.value = m.videos.get(stream).cloned().unwrap_or_default();
             f.elements = m.videos.clone();
+            f.default = None;
         }
         for n in ["cropLeft", "cropTop", "cropRight", "cropBottom"] {
             self.put(FILTER, n, "0");

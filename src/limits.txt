@@ -60,7 +60,7 @@ iscombed.IsCombed cthresh=0..255 metric=0|1 mi=0..
 knlm.KNLMeansCL a=1.. d=0.. mode_9_to_15bits=0|1|2 ocl_r=0.. ocl_x=0.. ocl_y=0.. s=0..8 wmode=0..3 wref=0..
 knlmvk.KNLMeans a=1..128 d=0..64 s=0..8 wmode=0..3 wref=0..
 neo_fft.DFTTest alpha=0.. f0beta=0.. ftype=0..4 ssystem=0..1 tbsize=1..15 tmode=0..1
-neo_fft.FFT3D beta=1.. bh=2.. bt=-1..5 bw=2.. cache_frames=-1.. cache_mb=-1.. hr=0.. pcutoff=0.. scutoff=0.. sigma=2..4 sigma3=2..4 sigma4=2..4 wintype=0..2
+neo_fft.FFT3D beta=1.. bh=2.. bt=-1..5 bw=2.. cache_frames=-1.. cache_mb=-1.. hr=0.. pcutoff=0.. scutoff=0.. wintype=0..2
 neo_minideen.MiniDeen radius=1..7 threshold=2..255
 neo_smo.CCD scale=1.. temporal_radius=..10
 neo_smo.Cnr4 radius=1..10 tmode=0..4 wmode=0..3

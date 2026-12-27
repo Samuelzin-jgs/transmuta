@@ -315,6 +315,22 @@ def limits():
     return out
 
 
+def explain(filters):
+    """Gives every parameter the plain name and the explanation of explain.txt: that of the function, or else of the name."""
+    known = {}
+    for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "explain.txt"), encoding="utf-8"):
+        if not line.startswith("#"):
+            name, _, text = line.strip().partition(": ")
+            known[name.lower() if "." in name else name] = text.split(" | ")
+    for f in filters:
+        function = f["key"].rpartition(".")[2].lower()
+        for p in f["params"]:
+            name = p["name"]
+            found = known.get(f"{function}.{name}".lower()) or known.get(name) or known.get(name.rpartition("__")[2])
+            doc = re.sub(r"^Type: \S+\s*", "", p["tip"])
+            p["label"], p["tip"] = (found[0], f"{found[1]}\n{doc}".strip()) if found else (name.replace("__", ": ").replace("_", " "), doc)
+
+
 ON_OFF = re.compile(r"""(?x)chroma|scalep|hp|prefer_props|fulls?|fulld|tffd?|use_shared_memory|zmean|ucubic|cost3|show|constant|autogamma|autolevel|norow|d[hw]
     |residual|adaptive_aggregation|zero_init|fast_fused|info|approximate_gamma|chromatic_adaptation|dyn|staticnoise|corplane|expand|mt|transpose_first
     |int16_\w+|exp|show_\w+|conservative_mask|aggressive|fitluma|fullscan|decimate|use_\w+|segmenthor|segmentvert|original|blur_first|dynamic_grain
@@ -411,6 +427,9 @@ def friendly(filters):
                 guess = next((r for pattern, r in GUESS if pattern.fullmatch(name)), ())
                 if not plugin and default and guess and not guess[1] / 100 <= default <= guess[1]:
                     guess = ()
+                if guess and guess[0] == 0 and default and default > 0:
+                    # Far beyond the usual value a slider would only be coarse.
+                    guess = (0, min(guess[1], 10 * default))
                 guess = QTGMC_RANGE.get(p["name"], guess) if f["key"] == "QTGMC" else guess
                 if guess is None:
                     continue
@@ -421,7 +440,9 @@ def friendly(filters):
                     if array and not guess and low is None:
                         continue
                     high = max(guess[1] if guess else 0, (default or 0) * 2, (low or 0) * 4, 0 if guess else 100 if whole else 10)
-                low = low if low is not None else min(guess[0] if guess else 0, high - 1)
+                if low is None:
+                    low = guess[0] if guess else 0
+                    low = low if low < high else min(0, high - 1)
                 if whole and high - low <= 8 and re.fullmatch("(?i).*(mode|type|algo|method|function|csp).*", name):
                     p["values"] = [str(n) for n in range(int(low), int(high) + 1)]
                 elif low < high:
@@ -528,6 +549,7 @@ def describe():
         if p["name"] in by_preset and p["type"] != "bool":
             p["default"] = ""
     name_filters(out)
+    explain(out)
     for f in out:
         # Plugins with filters of many kinds have some of these too.
         if re.search("field interpolation|deinterlacer", f["title"]):
@@ -766,7 +788,19 @@ def call(key, clip, args, gpu):
     if space in SETS:
         f = getattr(__import__(space), name)
         enums(f, args)
+        if name == "fine_sharp" and "cstr" not in args:
+            # Its own way to choose this needs a Python package that is not in the runtime. The same table, with straight lines.
+            table = [(0, 0), (0.5, 0.1), (1, 0.6), (2, 0.9), (2.5, 1), (3, 1.1), (3.5, 1.15), (4, 1.2), (8, 1.249), (255, 1.5)]
+            s = min(max(args.get("sstr", 2), 0), 255)
+            (a, u), (b, v) = next(pair for pair in zip(table, table[1:]) if s <= pair[1][0])
+            args["cstr"] = u + (v - u) * (s - a) / (b - a)
         return f(clip, **args)
+    if name == "FFT3D":
+        # Blocks may overlap by half at most, and two sliders do not know of each other.
+        for size, over in (("bw", "ow"), ("bh", "oh")):
+            half = args.get(size, 32) // 2
+            if args.get(over, 0) > half:
+                args[over] = half
     f = getattr(getattr(core, space), name)
     for p, rate in FIELD_ORDER.items():
         if re.search(rf"\b{p}:int;", f.signature) and p not in args:
