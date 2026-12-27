@@ -85,6 +85,7 @@ struct App {
     script: String,
     save_on_quit: bool,
     ask_close: bool,
+    credits: bool,
     quitting: bool,
     close_now: bool,
 }
@@ -137,6 +138,7 @@ impl App {
             script: String::new(),
             save_on_quit: false,
             ask_close: false,
+            credits: false,
             quitting: false,
             close_now: false,
         }
@@ -541,6 +543,9 @@ impl App {
             ui.menu_button("Transmuta", |ui| {
                 if ui.button("Abrir vídeo…").clicked() {
                     self.pick(false);
+                }
+                if ui.button("Créditos").clicked() {
+                    self.credits = true;
                 }
                 if ui.button("Fechar").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1046,6 +1051,18 @@ impl App {
                     }
                 });
             });
+        }
+        if self.credits {
+            let marks = ["|---|---|---|---|---|\n", "**", "`", "## ", "# ", "| ", " |"];
+            let text = marks.iter().fold(include_str!("../CREDITOS.md").to_string(), |t, m| t.replace(m, if *m == "| " { "   " } else { "" }));
+            let closed = egui::Modal::new(egui::Id::unique("credits")).show(ctx, |ui| {
+                ui.set_width(760.0);
+                egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(&text).selectable(true));
+                });
+                ui.button("Fechar").clicked()
+            });
+            self.credits = !(closed.inner || closed.should_close());
         }
         if self.ask_close {
             egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {

@@ -425,7 +425,7 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
     }
 }
 
-/// The parts of VapourSynth, unpacked by `instalar-motor.sh`.
+/// The parts of VapourSynth, unpacked by `instalar.sh`.
 pub fn runtime() -> PathBuf {
     // VSScript compares real paths, so links must be resolved.
     let r = data_dir().join("runtime");
@@ -469,7 +469,7 @@ fn filters() -> Res<Value> {
     let r = runtime();
     let vs = r.join("lib/python3.14/site-packages/vapoursynth");
     let python = r.join("bin/python3.14");
-    let meta = fs::metadata(&python).map_err(|_| format!("Falta o VapourSynth em {}. Rode instalar-motor.sh.", r.display()))?;
+    let meta = fs::metadata(&python).map_err(|_| format!("Falta o VapourSynth em {}. Rode instalar.sh.", r.display()))?;
     let err = |e: std::io::Error| e.to_string();
     fs::write(dir.join("motor.py"), source).map_err(err)?;
     let mtime = meta.modified().map_err(err)?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());

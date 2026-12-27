@@ -3,11 +3,13 @@
 Conversor de vídeo em Rust (egui), organizado como o [Hybrid](https://www.selur.de/), com motor próprio. Os ajustes vêm do
 que o FFmpeg e o VapourSynth dizem de si mesmos, então cada codec e filtro instalado aparece sozinho.
 
-    ./instalar-motor.sh ~/Applications/Hybrid/Hybrid-….AppImage   # uma vez: copia VapourSynth e plugins de terceiros
-    cargo run --release -- video.mkv
+    ./instalar.sh
 
-- `./instalar.sh` compila e põe o programa em `~/.local/bin` e no menu de aplicativos. Rode de novo para atualizar.
-- Precisa de `ffmpeg` e `ffprobe` no PATH. Só Linux; o limite de memória usa systemd.
+Isso põe o programa em `~/.local/bin` e no menu de aplicativos, já com o VapourSynth e os 107 plugins. Rode de novo para atualizar.
+
+- **Pelo pacote** (em Releases, cerca de 500 MB): extraia e rode `instalar.sh`. Não precisa de mais nada para compilar.
+- **Pelo repositório:** o mesmo comando compila (precisa do Rust) e baixa os plugins da última release com o `gh`.
+- Precisa de `ffmpeg` e `ffprobe` no PATH. Só Linux x86_64; o limite de memória usa systemd.
 - Tudo fica em `~/.local/share/transmuta` (fila, relatórios de erro, VapourSynth) e `~/.config/transmuta` (ajustes).
 - **Tools › Usar o motor original** volta ao Hybrid, controlado pela API dele. Não abra os dois Hybrids juntos.
 
@@ -21,3 +23,9 @@ que o FFmpeg e o VapourSynth dizem de si mesmos, então cada codec e filtro inst
 | `src/model.rs`, `src/main.rs` | dados e regras; janela |
 
 `cargo test` é rápido. `cargo test -- --ignored` converte vídeos de verdade em todos os codecs (use um `HOME` separado).
+
+`pacote.sh` monta o pacote de uma release. `creditos.py` gera [CREDITOS.md](CREDITOS.md) a partir dos plugins instalados e para se algum estiver sem crédito.
+
+## Créditos
+
+A organização da janela vem do Hybrid, de Selur, que também reuniu e compilou os plugins. Autores e licenças de cada um: [CREDITOS.md](CREDITOS.md).

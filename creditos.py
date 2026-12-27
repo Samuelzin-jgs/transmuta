@@ -1,0 +1,118 @@
+"""Writes CREDITOS.md from what is really in the runtime. Usage: python3 creditos.py > CREDITOS.md"""
+import email
+import glob
+import os
+import sys
+
+RUNTIME = os.path.expanduser("~/.local/share/transmuta/runtime")
+PACKAGES = f"{RUNTIME}/lib/python3.14/site-packages"
+H = "HomeOfVapourSynthEvolution/VapourSynth-"
+# Packages that do not say where they come from: (author, repository on GitHub, licence when missing or too long).
+KNOWN = {
+    "cdef": ("Akatsumekusa", "Akatmks/vapoursynth-cdef", ""),
+    "markdown-it-py": ("Chris Sewell", "executablebooks/markdown-it-py", ""),
+    "mdurl": ("Taneli Hukkinen", "executablebooks/mdurl", ""),
+    "assrender": ("pinterf, vadosnaprimer", "pinterf/assrender", "não declarada"),
+    "autolevels": ("Selur, frustum, Theodor Anschütz", "Selur/AutoLevels", ""),
+    "awarpsharp2": ("dubhater, SEt", "dubhatervapoursynth/vapoursynth-awarpsharp2", "GPL"),
+    "awarpsharpmt": ("Selur, jpsdr", "Selur/aWarpSharpMT", ""),
+    "cranexpr": ("sgt0", "sgt0/cranexpr", ""),
+    "deblockpp7": ("HolyWu", H + "DeblockPP7", "GPL-3.0"),
+    "deen": ("Selur, Marc FD", "Selur/Deen", ""),
+    "deflicker": ("Selur, Fizick, pinterf", "Selur/Deflicker", ""),
+    "defreq": ("Selur, Kraz3yIvan", "Selur/DeFreqPlus", ""),
+    "despot": ("Selur, vapoursynth/despot", "Selur/despot", ""),
+    "dpid": ("WolframRhodium, Nicolas Weber, Sandra C. Amend", "WolframRhodium/VapourSynth-dpid", "BSD-3-Clause"),
+    "dust": ("Selur, schpuppa-art, Steady", "Selur/Dust", ""),
+    "eedi2": ("HolyWu", H + "EEDI2", "GPL-2.0"),
+    "exblend": ("Selur, StainlessS", "Selur/ExBlend", ""),
+    "frfun7": ("dubhater", "dubhatervapoursynth/vapoursynth-frfun7", "GPL"),
+    "ftf": ("IFeelBloated", "IFeelBloated/Fix-Telecined-Fades", "GPL-3.0"),
+    "hqdn3d": ("Hinterwaeldlers", "Hinterwaeldlers/vapoursynth-hqdn3d", "GPL"),
+    "hysteresis": ("sgt0", "sgt0/vapoursynth-hysteresis", ""),
+    "lghost": ("HolyWu", H + "LGhost", "GPL-3.0"),
+    "neo-minideen": ("dubhater, HomeOfAviSynthPlusEvolution", "HomeOfAviSynthPlusEvolution/MiniDeen", ""),
+    "neo-vague-denoiser": ("HomeOfAviSynthPlusEvolution", "HomeOfAviSynthPlusEvolution/neo_Vague_Denoiser", "GPL-2.0"),
+    "oxidctf": ("sgt0", "sgt0/oxidctf", ""),
+    "realcugan-ncnn-vulkan": ("Kiyamou, nihui, bilibili", "Kiyamou/VapourSynth-RealCUGAN-ncnn-Vulkan", ""),
+    "realsr-ncnn-vulkan": ("Kiyamou, nihui", "Kiyamou/VapourSynth-RealSR-ncnn-Vulkan", ""),
+    "reduceflicker": ("chikuzen", "chikuzen/ReduceFlicker", "LGPL"),
+    "remapframes": ("Irrational Encoding Wizardry", "Irrational-Encoding-Wizardry/Vapoursynth-RemapFrames", ""),
+    "smoothuv": ("dubhater", "dubhatervapoursynth/vapoursynth-smoothuv", "GPL"),
+    "srmd-ncnn-vulkan": ("Kiyamou, nihui", "Kiyamou/VapourSynth-SRMD-ncnn-Vulkan", ""),
+    "vcm": ("vcmohan", "Vapoursynth-Plugins-Gitify/vcm", "GPL"),
+    "vfrtocfr": ("Irrational Encoding Wizardry", "Irrational-Encoding-Wizardry/Vapoursynth-VFRToCFR", ""),
+    "vsnoise": ("wwww-wwww", "wwww-wwww/vs-noise", "GPL-3.0"),
+    "zsmooth": ("adworacz", "adworacz/zsmooth", ""),
+} | {n: ("dnjulek", "dnjulek/vapoursynth-zip", "") for n in ("vszip", "vszipcl", "vszipcu")}
+# Files of the plugins folder that belong to no package.
+LOOSE = {
+    "libaddgrain.so": ("AddGrain", "HolyWu", H + "AddGrain", "GPL-3.0"),
+    "libanime4kcpp.so": ("Anime4KCPP", "TianZerL", "TianZerL/Anime4KCPP", "GPL-3.0"),
+    "libavsinpaint.so": ("AvsInpaint", "pinterf", "pinterf/AvsInpaint", "GPL-2.0"),
+    "libbore.so": ("bore", "OpusGang", "OpusGang/bore", "GPL-3.0"),
+    "libfaveworm.so": ("faveworm", "dfl", "dfl/faveworm", "WTFPL"),
+    "libremovedirt.so": ("RemoveDirt", "pinterf", "pinterf/RemoveDirt", "GPL-2.0"),
+    "libretinex.so": ("Retinex", "mawen1250", H + "Retinex", "GPL-3.0"),
+    "libtcanny.so": ("TCanny", "HolyWu", H + "TCanny", "GPL-3.0"),
+    "libtcannyx.so": ("TCannyX", "AmusementClub", "AmusementClub/vapoursynth-tcannyx", "GPL-3.0"),
+    "neo-fft.so": ("neo-fft", "HomeOfAviSynthPlusEvolution", "HomeOfAviSynthPlusEvolution/neo-fft", "GPL-2.0"),
+    "neo-smo.so": ("neo-smo", "HomeOfAviSynthPlusEvolution", "HomeOfAviSynthPlusEvolution/neo-smo", "GPL-2.0"),
+}
+
+
+def package(folder):
+    with open(f"{folder}/METADATA", errors="replace") as f:
+        m = email.message_from_file(f)
+    name = m["Name"].removeprefix("vapoursynth-")
+    author, repo, licence = KNOWN.get(name, ("", "", ""))
+    link = f"https://github.com/{repo}" if repo else m["Home-page"] or next(
+        (u.split(",")[-1].strip() for u in m.get_all("Project-URL", [])), "")
+    link = link.removesuffix(".git").removesuffix("/issues")
+    # Without addresses: a name is enough credit.
+    author = author or m["Author"] or (m["Author-Email"] or "").split("<")[0].strip(' "')
+    if not author or "@" in author or author.endswith("Contributors"):
+        author = link.split("/")[3] if "git" in link else ""
+    # The package may name only who packed it.
+    owner = link.split("/")[3] if "https://github.com/" in link else ""
+    if owner.lower() not in author.lower() and not owner.startswith(("HomeOf", "Jaded", "myrsloik")) and name not in KNOWN:
+        author += f", {owner}"
+    listed = [c.split("::")[-1].strip() for c in m.get_all("Classifier", []) if c.startswith("License")]
+    licence = licence or m["License-Expression"] or (m["License"] or "").split("\n")[0] or ", ".join(listed) or "?"
+    return name, m["Version"], author, licence.replace("LicenseRef-NVIDIA-Proprietary", "NVIDIA (redistribuível)"), link
+
+
+def main():
+    rows = [package(d) for d in glob.glob(f"{PACKAGES}/*.dist-info") if not d.split("/")[-1].startswith("pip-")]
+    owned = set()
+    for record in glob.glob(f"{PACKAGES}/*.dist-info/RECORD"):
+        with open(record) as f:
+            owned |= {line.split(",")[0] for line in f}
+    for path in glob.glob(f"{PACKAGES}/vapoursynth/plugins/*.so"):
+        if os.path.relpath(path, PACKAGES) not in owned:
+            name, author, repo, licence = LOOSE[os.path.basename(path)]  # A new plugin needs its credit here.
+            rows.append((name, "", author, licence, f"https://github.com/{repo}"))
+    missing = [r[0] for r in rows if not (r[2] and r[3] and r[4]) or "?" in r[3]]
+    if missing:
+        sys.exit(f"Sem crédito completo: {missing}")
+    print("""# Créditos
+
+O Transmuta é uma janela e um motor sobre o trabalho destas pessoas. Obrigado a todas.
+
+- **Hybrid**, de Selur: a organização da janela vem dele, assim como o conjunto de plugins, que ele reuniu e compilou.
+- **FFmpeg**: lê, codifica e grava os vídeos. Não vem no pacote, é o do seu sistema. https://ffmpeg.org
+- **Python** (PSF-2.0): https://python.org
+- **egui**, de Emil Ernerfeldt, e as outras bibliotecas Rust listadas em `Cargo.toml`.
+
+## Plugins e bibliotecas do pacote
+
+Os textos das licenças que vieram com cada um estão em `runtime/lib/python3.14/site-packages/*.dist-info`.
+O código-fonte está no endereço indicado.
+
+| Nome | Versão | Autores | Licença | Endereço |
+|---|---|---|---|---|""")
+    for row in sorted(rows, key=lambda r: r[0].lower()):
+        print("| " + " | ".join(row) + " |")
+
+
+main()
