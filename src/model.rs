@@ -256,7 +256,8 @@ pub fn group_filters(fields: &[Field]) -> Vec<Filter> {
         }
         index.insert(key, filters.len());
         filters.push(Filter {
-            label: key.into(),
+            // Our own engine has a readable name, Hybrid only the key.
+            label: if names.contains(format!("vs{key}Gimmick").as_str()) { key.into() } else { f.label.clone() },
             tab: f.tab.clone(),
             switch: i,
             basic: vec![],
@@ -291,6 +292,7 @@ pub struct Source {
     pub video: Vec<(String, String)>,
     pub audio: Vec<String>,
     pub frames: u32,
+    pub fps: f64,
 }
 
 pub fn parse_source(analysis: &Value) -> Source {
@@ -310,16 +312,17 @@ fn walk(v: &Value, s: &mut Source) {
                 let get = |k: &str| p.get(k).cloned().unwrap_or_default();
                 if typ == "Audio" {
                     let lang = o.get("Language").map(text).unwrap_or_default();
-                    s.audio.push(format!("{} · {} canais · {} Hz · {lang}", get("Format"), get("Channels"), get("Sample rate")));
+                    s.audio.push(format!("{} · {} channels · {} Hz · {lang}", get("Format"), get("Channels"), get("Sample rate")));
                 } else if s.video.is_empty() {
                     s.frames = get("Frame count").parse().unwrap_or(0);
+                    s.fps = get("Frame rate").split_whitespace().next().and_then(|f| f.parse().ok()).unwrap_or(0.0);
                     s.video = vec![
-                        ("Formato".into(), get("Format")),
-                        ("Resolução".into(), format!("{} × {}", get("width"), get("height"))),
-                        ("Quadros/s".into(), get("Frame rate")),
-                        ("Varredura".into(), get("Interlacing")),
-                        ("Cor".into(), format!("{} {} bits", get("Color"), get("Bit depth"))),
-                        ("Duração".into(), format!("{} s", get("Length"))),
+                        ("Format".into(), get("Format")),
+                        ("Resolution".into(), format!("{} × {}", get("width"), get("height"))),
+                        ("Frame rate".into(), get("Frame rate")),
+                        ("Scan".into(), get("Interlacing")),
+                        ("Colour".into(), format!("{} {} bits", get("Color"), get("Bit depth"))),
+                        ("Duration".into(), format!("{} s", get("Length"))),
                     ];
                 }
             } else {

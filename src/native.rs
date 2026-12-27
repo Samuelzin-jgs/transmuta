@@ -11,8 +11,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::mpsc::Receiver;
+use std::io::{BufRead, BufReader, Read, Write as _};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 const MAIN: &str = "MainTabModel";
 const FILTER: &str = "FilteringModel";
@@ -165,7 +166,7 @@ struct Video {
     fps: (i64, i64),
     vfr: bool,
     frames: u64,
-    /// "progressivo", "tff" or "bff".
+    /// "progressive", "tff" or "bff".
     scan: &'static str,
     /// More than 8 bits per colour.
     deep: bool,
@@ -198,7 +199,7 @@ fn probe(args: &[&str], path: &Path) -> Res<Value> {
     let out = Command::new("ffprobe").args(["-v", "error", "-of", "json"]).args(args).arg("-i").arg(path).output();
     let out = out.map_err(|e| format!("ffprobe: {e}"))?;
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    if v["streams"].is_array() || v["frames"].is_array() { Ok(v) } else { Err(format!("O FFmpeg não abriu {}: {}\n\nFFPROBE {}\n{}", path.display(), problems::cause_or_first(&String::from_utf8_lossy(&out.stderr)), args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
+    if v["streams"].is_array() || v["frames"].is_array() { Ok(v) } else { Err(format!("FFmpeg could not open {}: {}\n\nFFPROBE {}\n{}", path.display(), problems::cause_or_first(&String::from_utf8_lossy(&out.stderr)), args.join(" "), String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
 fn tracks(v: &Value, kind: &str, file: &Path, external: bool) -> Vec<Track> {
@@ -232,7 +233,7 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
     let streams: Vec<&Value> = v["streams"].as_array().into_iter().flatten().collect();
     let is_video = |s: &&&Value| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1;
     let videos: Vec<&Value> = streams.iter().filter(is_video).copied().collect();
-    let s = *videos.get(wanted).or(videos.first()).ok_or("O arquivo não tem vídeo")?;
+    let s = *videos.get(wanted).or(videos.first()).ok_or("The file has no video")?;
     let seconds = |v: &Value| text(v).parse::<f64>().unwrap_or(0.0);
     let duration = seconds(&v["format"]["duration"]);
     let (real, avg) = (pair(&s["r_frame_rate"], '/'), pair(&s["avg_frame_rate"], '/'));
@@ -243,7 +244,7 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
     let frames = probe(&["-select_streams", &index, "-read_intervals", "%+#3", "-show_entries", "frame=interlaced_frame,top_field_first"], path);
     let frame = frames.map(|f| f["frames"].as_array().and_then(|f| f.last().cloned()).unwrap_or_default()).unwrap_or_default();
     let scan = match (&frame["interlaced_frame"], &frame["top_field_first"]) {
-        (i, _) if i != 1 => "progressivo",
+        (i, _) if i != 1 => "progressive",
         (_, t) if t == 1 => "tff",
         _ => "bff",
     };
@@ -266,16 +267,17 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
     let audio = tracks(&v, "audio", path, false);
     let info = Source {
         video: vec![
-            ("Formato".into(), text(&s["codec_name"])),
-            ("Resolução".into(), format!("{} × {}", video.width, video.height)),
+            ("Format".into(), text(&s["codec_name"])),
+            ("Resolution".into(), format!("{} × {}", video.width, video.height)),
             ("PAR".into(), format!("{}:{}", video.par.0, video.par.1)),
-            ("Quadros/s".into(), format!("{:.3}{}", rate(fps), if video.vfr { " (variável)" } else { "" })),
-            ("Varredura".into(), video.scan.into()),
-            ("Cor".into(), text(&s["pix_fmt"])),
-            ("Duração".into(), clock(duration)),
+            ("Frame rate".into(), format!("{:.3}{}", rate(fps), if video.vfr { " (variable)" } else { "" })),
+            ("Scan".into(), video.scan.into()),
+            ("Colour".into(), text(&s["pix_fmt"])),
+            ("Duration".into(), clock(duration)),
         ],
         audio: audio.iter().map(|a| a.about.clone()).collect(),
         frames: video.frames as u32,
+        fps: rate(fps),
     };
     Ok(Media {
         path: path.into(),
@@ -305,7 +307,7 @@ fn chapter_file(list: &str, duration: f64) -> Res<String> {
     let mut marks = vec![];
     for c in list.split(';').map(str::trim).filter(|c| !c.is_empty()) {
         let (at, name) = c.split_once(' ').unwrap_or((c, ""));
-        marks.push((seconds(at).ok_or(format!("Capítulo sem tempo válido: \"{c}\""))?, name));
+        marks.push((seconds(at).ok_or(format!("Chapter without a valid time: \"{c}\""))?, name));
     }
     marks.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = String::from(";FFMETADATA1\n");
@@ -329,10 +331,10 @@ fn parse_cuts(s: &str) -> Res<Vec<(u64, u64)>> {
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(|p| {
-            let (a, b) = p.split_once('-').ok_or(format!("Trecho inválido: \"{p}\". Use 0-99; 500-800"))?;
+            let (a, b) = p.split_once('-').ok_or(format!("Invalid range: \"{p}\". Use 0-99; 500-800"))?;
             match (a.trim().parse(), b.trim().parse()) {
                 (Ok(a), Ok(b)) if a <= b => Ok((a, b)),
-                _ => Err(format!("Trecho inválido: \"{p}\". Use 0-99; 500-800")),
+                _ => Err(format!("Invalid range: \"{p}\". Use 0-99; 500-800")),
             }
         })
         .collect()
@@ -379,6 +381,8 @@ struct Native {
     extra_audio: Vec<Track>,
     extra_subs: Vec<Track>,
     saved: Value,
+    /// Runs while the preview is in use.
+    player: Option<Player>,
 }
 
 pub fn run(rx: Receiver<Cmd>, out: Out) {
@@ -390,30 +394,38 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
     for m in [MAIN, FILTER] {
         n.send(m);
     }
-    out.send(Msg::Ready { version: "motor próprio".into() });
+    out.send(Msg::Ready { version: "own engine".into() });
     let watcher = out.clone();
     std::thread::spawn(move || queue::watch(watcher));
-    for cmd in rx {
+    loop {
+        let cmd = match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(c) => c,
+            // Nobody is looking at the preview: give its memory back.
+            Err(RecvTimeoutError::Timeout) => {
+                n.player = None;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
         let quit = matches!(cmd, Cmd::Quit { .. });
         let label = match &cmd {
-            Cmd::Load(_) => Some("Analisando o arquivo…"),
-            Cmd::Preview { .. } => Some("Gerando a prévia…"),
-            Cmd::Add { .. } => Some("Conferindo os filtros…"),
-            Cmd::Set { field, .. } if field == "autoCrop" => Some("Procurando as bordas…"),
+            Cmd::Load(_) => Some("Analysing the file…"),
+            Cmd::Add { .. } => Some("Checking the filters…"),
+            Cmd::Set { field, .. } if field == "autoCrop" => Some("Looking for borders…"),
             _ => None,
         };
         out.send(Msg::Busy(label.map(Into::into)));
         let doing = match &cmd {
-            Cmd::Load(p) => format!("Abrir {}", p.display()),
-            Cmd::Set { model, field, value } => format!("Mudar {field} ({model}) para \"{value}\""),
-            Cmd::Preview { frame } => format!("Prévia do quadro {frame}"),
-            Cmd::Add { .. } => "Criar a conversão".into(),
-            Cmd::Job { action, .. } => format!("Fila: {action}"),
-            Cmd::Script => "Mostrar o script".into(),
-            _ => "Outra ação".into(),
+            Cmd::Load(p) => format!("Open {}", p.display()),
+            Cmd::Set { model, field, value } => format!("Change {field} ({model}) to \"{value}\""),
+            Cmd::Preview { frame } => format!("Preview of frame {frame}"),
+            Cmd::Add { .. } => "Create the conversion".into(),
+            Cmd::Job { action, .. } => format!("Queue: {action}"),
+            Cmd::Script => "Show the script".into(),
+            _ => "Other action".into(),
         };
         if let Err(text) = n.handle(cmd) {
-            let file = n.media.as_ref().map(|m| format!("\n\nARQUIVO ABERTO\n{}\n{:?}", m.path.display(), m.video)).unwrap_or_default();
+            let file = n.media.as_ref().map(|m| format!("\n\nOPEN FILE\n{}\n{:?}", m.path.display(), m.video)).unwrap_or_default();
             let text = if text.contains("\n\n") { text } else { text + "\n\n" };
             problems::save(&doing, &(text.clone() + &file));
             out.send(Msg::Notice { error: true, text: text.split("\n\n").next().unwrap_or("").into() });
@@ -443,23 +455,58 @@ fn runtime_env() -> Vec<(&'static str, String)> {
     ]
 }
 
-fn motor(memory: i64, args: &[&str]) -> Res<Vec<u8>> {
+fn python(memory: i64, args: &[&str]) -> Command {
     let python = runtime().join("bin/python3.14").display().to_string();
     let script = data_dir().join("motor.py").display().to_string();
     let mut c = boxed(memory, 0);
     c.arg("env").args(runtime_env().iter().map(|(k, v)| format!("{k}={v}"))).args([&python, &script]).args(args);
-    let out = c.output().map_err(|e| format!("Não consegui iniciar o VapourSynth: {e}"))?;
-    if out.status.success() {
-        return Ok(out.stdout);
-    }
-    let err = String::from_utf8_lossy(&out.stderr);
+    c
+}
+
+fn motor(memory: i64, args: &[&str]) -> Res<Vec<u8>> {
+    let out = python(memory, args).output().map_err(|e| format!("Could not start VapourSynth: {e}"))?;
+    if out.status.success() { Ok(out.stdout) } else { Err(failure(out.status, &String::from_utf8_lossy(&out.stderr), args)) }
+}
+
+/// The report about a helper that failed.
+fn failure(status: ExitStatus, err: &str, args: &[&str]) -> String {
     let last = err.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("Information"));
-    let ended = problems::exit_text(out.status);
+    let ended = problems::exit_text(status);
     let short = last.map_or(format!("VapourSynth {ended}"), |l| l.trim_start_matches("RuntimeError: ").into());
     // The script is the argument after the mode.
     let script = args.get(1).and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
     let script: String = script.lines().enumerate().map(|(i, l)| format!("{:>4}  {l}\n", i + 1)).collect();
-    Err(format!("{short}\n\nVAPOURSYNTH ({})\nComo terminou: {ended}\n\nMENSAGENS\n{}\n\nSCRIPT DO VAPOURSYNTH\n{script}", args.join(" "), err.trim()))
+    format!("{short}\n\nVAPOURSYNTH ({})\nHow it ended: {ended}\n\nMESSAGES\n{}\n\nVAPOURSYNTH SCRIPT\n{script}", args.join(" "), err.trim())
+}
+
+/// The helper with one script loaded, so that playing and searching do not load it again for every frame.
+struct Player {
+    script: String,
+    child: Child,
+    ask: ChildStdin,
+    answer: BufReader<ChildStdout>,
+}
+
+impl Player {
+    fn frame(&mut self, n: u32) -> std::io::Result<[ColorImage; 2]> {
+        writeln!(self.ask, "{n}")?;
+        let mut head = String::new();
+        self.answer.read_line(&mut head)?;
+        let sizes: Vec<usize> = head.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        let [a, b, c, d] = sizes[..] else { return Err(std::io::ErrorKind::UnexpectedEof.into()) };
+        let mut picture = |w: usize, h: usize| {
+            let mut rgb = vec![0; w * h * 3];
+            self.answer.read_exact(&mut rgb).map(|_| ColorImage::from_rgb([w, h], &rgb))
+        };
+        Ok([picture(a, b)?, picture(c, d)?])
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Describing 400 filters takes a second or two, so the answer is kept until VapourSynth or the helper changes.
@@ -469,7 +516,7 @@ fn filters() -> Res<Value> {
     let r = runtime();
     let vs = r.join("lib/python3.14/site-packages/vapoursynth");
     let python = r.join("bin/python3.14");
-    let meta = fs::metadata(&python).map_err(|_| format!("Falta o VapourSynth em {}. Rode instalar.sh.", r.display()))?;
+    let meta = fs::metadata(&python).map_err(|_| format!("VapourSynth is missing in {}. Run instalar.sh.", r.display()))?;
     let err = |e: std::io::Error| e.to_string();
     fs::write(dir.join("motor.py"), source).map_err(err)?;
     let mtime = meta.modified().map_err(err)?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -493,7 +540,7 @@ fn settings_file() -> PathBuf {
 }
 
 fn ffmpeg(args: &[&str]) -> Res<String> {
-    let o = Command::new("ffmpeg").arg("-hide_banner").args(args).output().map_err(|e| format!("Não achei o ffmpeg: {e}"))?;
+    let o = Command::new("ffmpeg").arg("-hide_banner").args(args).output().map_err(|e| format!("ffmpeg not found: {e}"))?;
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
@@ -513,6 +560,7 @@ impl Native {
             media: None,
             extra_audio: vec![],
             extra_subs: vec![],
+            player: None,
             saved,
         };
         let filters = filters()?;
@@ -570,15 +618,15 @@ impl Native {
         p.text("input", "", "", "");
         p.text("output", "", "", "");
         p.at(&["Base"], "groupBox_2");
-        p.list("videoStream", "Vídeo", &[""; 0], "", "Qual faixa de vídeo do arquivo usar.");
+        p.list("videoStream", "Video", &[""; 0], "", "Which video track of the file to use.");
         p.at(&["Base"], "handlingGroupBox");
         let codecs: Vec<&str> = self.codecs.iter().map(|c| c.0).chain(["passthrough"]).collect();
-        p.list("videoHandling", "Video", &codecs, "x264", "Codec de vídeo da saída. \"passthrough\" copia o vídeo sem converter; os filtros não valem.");
-        p.list("audioHandling", "Audio", &["passthrough all", "convert all", "custom", "ignore"], "passthrough all", "passthrough all: copia todas as faixas.\nconvert all: converte todas com o codec escolhido na aba Audio.\ncustom: cada faixa segue o que está na aba Audio.\nignore: saída sem áudio.");
-        p.list("subtitleHandling", "Subtitle", &["custom", "ignore"], "custom", "custom: as faixas ligadas na aba Subtitle.");
-        p.list("chapterHandling", "Chapter", &["custom", "ignore"], "custom", "custom: os capítulos da aba Chapter, que começa com os do arquivo.");
-        p.list("tagHandling", "Tags", &["passthrough", "ignore"], "passthrough", "passthrough: copia as informações do arquivo. As da aba Tags valem sempre.");
-        p.flag("attachments", "Copiar anexos (MKV)", true, "Fontes e outros arquivos guardados dentro do MKV.");
+        p.list("videoHandling", "Video", &codecs, "x264", "Video codec of the output. \"passthrough\" copies the video without converting; filters do not apply.");
+        p.list("audioHandling", "Audio", &["passthrough all", "convert all", "custom", "ignore"], "passthrough all", "passthrough all: copies every track.\nconvert all: converts every track with the codec chosen in the Audio tab.\ncustom: each track follows its settings in the Audio tab.\nignore: no audio in the output.");
+        p.list("subtitleHandling", "Subtitle", &["custom", "ignore"], "custom", "custom: the tracks enabled in the Subtitle tab.");
+        p.list("chapterHandling", "Chapter", &["custom", "ignore"], "custom", "custom: the chapters of the Chapter tab, which starts with those of the file.");
+        p.list("tagHandling", "Tags", &["passthrough", "ignore"], "passthrough", "passthrough: copies the file's information. The Tags tab always applies.");
+        p.flag("attachments", "Copy attachments (MKV)", true, "Fonts and other files stored inside the MKV.");
         self.insert(MAIN, p.done());
     }
 
@@ -586,39 +634,40 @@ impl Native {
         let mut p = Page::default();
         const SIZE: [&str; 1] = ["Crop/Resize"];
         p.at(&SIZE, "croppingGroupBox");
-        p.flag("autoCrop", "Achar bordas pretas", false, "Procura bordas pretas em vários pontos do vídeo e preenche os quatro valores.");
-        for (n, l) in [("cropLeft", "Esquerda"), ("cropTop", "Topo"), ("cropRight", "Direita"), ("cropBottom", "Base")] {
-            p.number(n, l, 0, (0, 16000), "Pontos a cortar deste lado.");
+        p.flag("autoCrop", "Find black borders", false, "Looks for black borders at several points of the video and fills in the four values.");
+        for (n, l) in [("cropLeft", "Left"), ("cropTop", "Top"), ("cropRight", "Right"), ("cropBottom", "Bottom")] {
+            p.number(n, l, 0, (0, 16000), "Pixels to cut from this side.");
         }
         p.at(&SIZE, "resizeGroupBox");
-        p.text("resizeWidth", "Largura", "", "Vazio: não muda, ou acompanha a altura.");
-        p.text("resizeHeight", "Altura", "", "Vazio: não muda, ou acompanha a largura.");
-        p.list("resizeKernel", "Método", &["Spline36", "Spline64", "Lanczos", "Bicubic", "Bilinear", "Point"], "Spline36", "");
-        p.flag("squarePixels", "Converter para pixel quadrado", false, "Redimensiona para que o PAR da saída seja 1:1.");
+        p.text("resizeWidth", "Width", "", "Empty: unchanged, or follows the height.");
+        p.text("resizeHeight", "Height", "", "Empty: unchanged, or follows the width.");
+        p.list("resizeKernel", "Method", &["Spline36", "Spline64", "Lanczos", "Bicubic", "Bilinear", "Point"], "Spline36", "");
+        p.flag("squarePixels", "Convert to square pixels", false, "Resizes so that the PAR of the output is 1:1.");
         p.at(&SIZE, "expandGroupBox");
-        p.text("expand", "Tamanho com bordas", "", "Põe a imagem no centro de uma tela preta, por exemplo 1920x1080.");
+        p.text("expand", "Size with borders", "", "Centres the picture on a black canvas, for example 1920x1080.");
         p.at(&SIZE, "parGroupBox");
-        p.number("inputParW", "PAR do arquivo, largura", 1, (1, 100_000), "Formato do pixel. Corrija aqui se o arquivo estiver marcado errado.");
-        p.number("inputParH", "PAR do arquivo, altura", 1, (1, 100_000), "");
-        p.text("outputPar", "PAR da saída", "", "Vazio: calculado. Ou force, por exemplo 852:1000.");
-        const TIME: [&str; 2] = ["Filtering", "Tempo e varredura"];
+        p.number("inputParW", "Source PAR, width", 1, (1, 100_000), "Pixel shape. Correct it here if the file is marked wrong.");
+        p.number("inputParH", "Source PAR, height", 1, (1, 100_000), "");
+        p.text("outputPar", "Output PAR", "", "Empty: calculated. Or force it, for example 852:1000.");
+        const TIME: [&str; 2] = ["Filtering", "Time and scan"];
         p.at(&TIME, "");
-        p.list("scan", "Varredura do arquivo", &["automática", "progressivo", "tff", "bff"], "automática", "tff: campo de cima primeiro. bff: campo de baixo primeiro.");
-        p.text("cuts", "Manter só os quadros", "", "Trechos por número de quadro, por exemplo 0-999; 5000-7500. Vazio: tudo.");
-        p.text("assumeFps", "Tratar como (quadros/s)", "", "Muda só a velocidade, sem criar nem tirar quadros. O áudio não acompanha. Exemplo: 25 ou 24000/1001");
-        p.text("changeFps", "Converter para (quadros/s)", "", "Repete ou descarta quadros e mantém a duração. Exemplo: 30000/1001");
+        p.list("scan", "Scan of the file", &["auto", "progressive", "tff", "bff"], "auto", "tff: top field first. bff: bottom field first.");
+        p.text("cuts", "Keep only frames", "", "Ranges of frame numbers, for example 0-999; 5000-7500. Empty: everything.");
+        p.text("assumeFps", "Treat as (fps)", "", "Changes only the speed, without adding or dropping frames. The audio does not follow. Example: 25 or 24000/1001");
+        p.text("changeFps", "Convert to (fps)", "", "Repeats or drops frames and keeps the duration. Example: 30000/1001");
         p.at(&["Filtering", "FFmpeg"], "");
-        p.text("ffmpegFilter", "Filtros de vídeo", "", "Cadeia de filtros do FFmpeg, depois dos filtros do Vapoursynth. Exemplo: hflip,eq=contrast=1.1\nNão aparece na prévia.");
+        p.text("ffmpegFilter", "Video filters", "", "FFmpeg filter chain, after the Vapoursynth filters. Example: hflip,eq=contrast=1.1\nNot shown in the preview.");
         for f in filters.as_array().into_iter().flatten() {
             let (key, tab) = (text(&f["key"]), text(&f["tab"]));
             p.at(&["Filtering", "Vapoursynth", &tab], "");
-            p.flag(&format!("vsUse{key}"), &key, false, &text(&f["tip"]));
+            p.flag(&format!("vsUse{key}"), &text(&f["title"]), false, &text(&f["tip"]));
             for a in f["params"].as_array().into_iter().flatten() {
-                let (label, default) = (text(&a["name"]), text(&a["default"]));
-                let name = format!("vs{key}:{label}");
+                let (param, default) = (text(&a["name"]), text(&a["default"]));
+                let name = format!("vs{key}:{param}");
+                let label = param.replace("__", ": ").replace('_', " ");
                 let mut tip = text(&a["tip"]);
                 if !default.is_empty() {
-                    tip += &format!("\nPadrão: {default}");
+                    tip += &format!("\nDefault: {default}");
                 }
                 match a["type"].as_str() {
                     Some("bool") => p.flag(&name, &label, default == "True", &tip),
@@ -632,10 +681,10 @@ impl Native {
                     _ => p.text(&name, &label, &default, &tip),
                 }
             }
-            p.number(&format!("vs{key}GimmickPosition"), "Posição na cadeia", f["order"].as_i64().unwrap_or(50), (0, 100), "Filtros com número menor agem antes. Corte e redimensionamento ficam na posição 50.");
-            p.text(&format!("vs{key}GimmickOnly"), "Só nos quadros", "", "Exemplo: 100-500");
-            p.text(&format!("vs{key}GimmickRegion"), "Só na região", "", "x,y,largura,altura");
-            p.number(&format!("vs{key}GimmickMerge"), "Mesclagem (%)", 100, (0, 100), "100 usa só o resultado; 50 mistura metade do original.");
+            p.number(&format!("vs{key}GimmickPosition"), "Position in the chain", f["order"].as_i64().unwrap_or(50), (0, 100), "Filters with a lower number run first. Crop and resize are at position 50.");
+            p.text(&format!("vs{key}GimmickOnly"), "Only on frames", "", "Example: 100-500");
+            p.text(&format!("vs{key}GimmickRegion"), "Only in region", "", "x,y,width,height");
+            p.number(&format!("vs{key}GimmickMerge"), "Merge (%)", 100, (0, 100), "100 uses only the result; 50 mixes in half of the original.");
         }
         self.insert(FILTER, p.done());
     }
@@ -644,44 +693,44 @@ impl Native {
         let mut p = Page::default();
         let has = |c: &&&str| **c == "copy" || self.encoders.lines().any(|l| l.split_whitespace().nth(1) == Some(c));
         let codecs: Vec<&str> = AUDIO_CODECS.iter().filter(has).copied().collect();
-        p.at(&["Audio"], "Geral ");
-        p.list("codecAll", "Codec em convert all", &codecs[1..], "aac", "");
-        p.text("bitrateAll", "Taxa em convert all", "192k", "Exemplo: 192k. Não vale para FLAC, ALAC e PCM.");
-        p.text("audioInput", "Arquivos extras", "", "Caminhos de outros arquivos de áudio, separados por ponto e vírgula.");
+        p.at(&["Audio"], "General ");
+        p.list("codecAll", "Codec for convert all", &codecs[1..], "aac", "");
+        p.text("bitrateAll", "Bit rate for convert all", "192k", "Example: 192k. Does not apply to FLAC, ALAC and PCM.");
+        p.text("audioInput", "Extra files", "", "Paths of other audio files, separated by semicolons.");
         for (i, t) in self.all_tracks(AUDIO).iter().enumerate() {
             let n = |s: &str| format!("a{i}.{s}");
-            p.at(&["Audio"], &format!("Faixa {} ({})", i + 1, t.about));
-            p.flag(&n("use"), "Usar", true, "");
-            p.list(&n("codec"), "Codec", &codecs, "copy", "Vale com Audio em \"custom\". copy: não converte.");
-            p.text(&n("bitrate"), "Taxa de bits", "", "Exemplo: 192k");
-            p.text(&n("channels"), "Canais", "", "Exemplo: 2");
-            p.text(&n("rate"), "Amostras/s", "", "Exemplo: 48000");
-            p.text(&n("gain"), "Ganho (dB)", "", "Exemplo: 3 ou -2.5");
-            p.flag(&n("normalize"), "Normalizar volume", false, "loudnorm, EBU R128");
-            p.text(&n("tempo"), "Velocidade", "", "Muda a duração sem mudar o tom. Exemplo: 1.04");
-            p.text(&n("filter"), "Filtros do FFmpeg", "", "Exemplo: highpass=f=80");
-            p.text(&n("delay"), "Atraso (ms)", "", "Negativo adianta.");
-            p.text(&n("lang"), "Idioma", &t.lang, "Código de três letras, como por ou eng.");
-            p.text(&n("title"), "Título", &t.title, "");
-            p.flag(&n("default"), "Faixa padrão", t.default, "");
+            p.at(&["Audio"], &format!("Track {} ({})", i + 1, t.about));
+            p.flag(&n("use"), "Use", true, "");
+            p.list(&n("codec"), "Codec", &codecs, "copy", "Applies when Audio is \"custom\". copy: does not convert.");
+            p.text(&n("bitrate"), "Bit rate", "", "Example: 192k");
+            p.text(&n("channels"), "Channels", "", "Example: 2");
+            p.text(&n("rate"), "Sample rate", "", "Example: 48000");
+            p.text(&n("gain"), "Gain (dB)", "", "Example: 3 or -2.5");
+            p.flag(&n("normalize"), "Normalise volume", false, "loudnorm, EBU R128");
+            p.text(&n("tempo"), "Speed", "", "Changes the duration without changing the pitch. Example: 1.04");
+            p.text(&n("filter"), "FFmpeg filters", "", "Example: highpass=f=80");
+            p.text(&n("delay"), "Delay (ms)", "", "Negative: earlier.");
+            p.text(&n("lang"), "Language", &t.lang, "Three-letter code, such as por or eng.");
+            p.text(&n("title"), "Title", &t.title, "");
+            p.flag(&n("default"), "Default track", t.default, "");
         }
         self.insert(AUDIO, p.done());
     }
 
     fn build_subs(&mut self) {
         let mut p = Page::default();
-        p.at(&["Subtitle"], "Geral ");
-        p.text("subtitleInput", "Arquivos extras", "", "Caminhos de arquivos de legenda, separados por ponto e vírgula.");
+        p.at(&["Subtitle"], "General ");
+        p.text("subtitleInput", "Extra files", "", "Paths of subtitle files, separated by semicolons.");
         for (i, t) in self.all_tracks(SUBS).iter().enumerate() {
             let n = |s: &str| format!("s{i}.{s}");
-            p.at(&["Subtitle"], &format!("Legenda {} ({})", i + 1, t.about));
-            p.flag(&n("use"), "Usar", true, "");
-            p.flag(&n("burn"), "Queimar na imagem", false, "A legenda passa a fazer parte do vídeo. Não aparece na prévia.");
-            p.text(&n("delay"), "Atraso (ms)", "", "Negativo adianta. Não vale para legenda queimada.");
-            p.text(&n("lang"), "Idioma", &t.lang, "Código de três letras, como por ou eng.");
-            p.text(&n("title"), "Título", &t.title, "");
-            p.flag(&n("default"), "Faixa padrão", t.default, "");
-            p.flag(&n("forced"), "Forçada", t.forced, "");
+            p.at(&["Subtitle"], &format!("Subtitle {} ({})", i + 1, t.about));
+            p.flag(&n("use"), "Use", true, "");
+            p.flag(&n("burn"), "Burn into the picture", false, "The subtitle becomes part of the video. Not shown in the preview.");
+            p.text(&n("delay"), "Delay (ms)", "", "Negative: earlier. Does not apply to a burned subtitle.");
+            p.text(&n("lang"), "Language", &t.lang, "Three-letter code, such as por or eng.");
+            p.text(&n("title"), "Title", &t.title, "");
+            p.flag(&n("default"), "Default track", t.default, "");
+            p.flag(&n("forced"), "Forced", t.forced, "");
         }
         self.insert(SUBS, p.done());
     }
@@ -689,37 +738,37 @@ impl Native {
     fn build_rest(&mut self) {
         let mut p = Page::default();
         p.at(&["Chapter"], "");
-        p.text("chapters", "Capítulos", "", "Tempo e nome, separados por ponto e vírgula. Exemplo: 0:00 Início; 5:30 Parte 2");
-        p.text("every", "Ou um a cada (minutos)", "", "Preenche a lista acima.");
+        p.text("chapters", "Chapters", "", "Time and name, separated by semicolons. Example: 0:00 Opening; 5:30 Part 2");
+        p.text("every", "Or one every (minutes)", "", "Fills in the list above.");
         self.insert(CHAPTERS, p.done());
 
         let mut p = Page::default();
-        p.at(&["Tags"], "Arquivo");
-        for (n, l) in [("title", "Título"), ("artist", "Artista"), ("album", "Álbum"), ("date", "Data"), ("genre", "Gênero"), ("comment", "Comentário"), ("description", "Descrição"), ("copyright", "Direitos")] {
-            p.text(n, l, "", "Vazio: mantém o do arquivo.");
+        p.at(&["Tags"], "File");
+        for (n, l) in [("title", "Title"), ("artist", "Artist"), ("album", "Album"), ("date", "Date"), ("genre", "Genre"), ("comment", "Comment"), ("description", "Description"), ("copyright", "Copyright")] {
+            p.text(n, l, "", "Empty: keeps the file's own.");
         }
-        p.text("custom", "Outras", "", "nome=valor, separadas por ponto e vírgula.");
-        p.text("cover", "Imagem de capa", "", "Caminho de um JPG ou PNG. MKV, MP4 e MOV.");
-        p.at(&["Tags"], "Vídeo");
-        p.text("videoTitle", "Título da faixa", "", "");
-        p.text("videoLang", "Idioma da faixa", "", "Código de três letras.");
+        p.text("custom", "Others", "", "name=value, separated by semicolons.");
+        p.text("cover", "Cover picture", "", "Path of a JPG or PNG. MKV, MP4 and MOV.");
+        p.at(&["Tags"], "Video");
+        p.text("videoTitle", "Track title", "", "");
+        p.text("videoLang", "Track language", "", "Three-letter code.");
         self.insert(TAGS, p.done());
 
         let mut p = Page::default();
-        p.at(&["Config"], "Saída");
-        p.text("folder", "Pasta de saída", "", "Vazio: a mesma do arquivo.");
-        p.text("suffix", "Final do nome", " - convertido", "");
-        p.list("container", "Contêiner", &["mkv", "mp4", "mov", "webm", "avi", "ts"], "mkv", "Para os próximos arquivos.");
-        p.at(&["Config"], "Processamento");
-        p.flag("gpu", "QTGMC na placa de vídeo", true, "Usa a GPU na busca de movimento e na interpolação. Desligue se der erro.");
-        p.flag("autoDeinterlace", "Ligar QTGMC em vídeo entrelaçado", true, "");
-        p.list("reader", "Leitor de vídeo", &["automático", "L-SMASH", "BestSource", "FFMS2"], "automático", "automático: L-SMASH, ou BestSource em taxa de quadros variável.\nBestSource é o mais exato e o mais lento para abrir.");
+        p.at(&["Config"], "Output");
+        p.text("folder", "Output folder", "", "Empty: the same as the file's.");
+        p.text("suffix", "Name ending", " - converted", "");
+        p.list("container", "Container", &["mkv", "mp4", "mov", "webm", "avi", "ts"], "mkv", "For the next files.");
+        p.at(&["Config"], "Processing");
+        p.flag("gpu", "QTGMC on the graphics card", true, "Uses the GPU for motion search and interpolation. Turn it off if it fails.");
+        p.flag("autoDeinterlace", "Enable QTGMC for interlaced video", true, "");
+        p.list("reader", "Video reader", &["auto", "L-SMASH", "BestSource", "FFMS2"], "auto", "auto: L-SMASH, or BestSource for a variable frame rate.\nBestSource is the most exact and the slowest to open.");
         self.insert(CONFIG, p.done());
 
         let mut p = Page::default();
         p.at(&["Jobs", "Queue"], "");
-        p.number("memory", "Memória máxima (%)", 40, (10, 90), "Se uma conversão passar disto, só ela é encerrada. Vale para os próximos jobs.");
-        p.number("nice", "Gentileza (0 a 19)", 10, (0, 19), "Quanto maior, mais a conversão cede o processador aos outros programas.");
+        p.number("memory", "Maximum memory (%)", 40, (10, 90), "A conversion that needs more is ended, and nothing else. Applies to the next jobs.");
+        p.number("nice", "Niceness (0 to 19)", 10, (0, 19), "The higher, the more the conversion yields the processor to other programs.");
         self.insert(JOBS, p.done());
     }
 
@@ -736,18 +785,18 @@ impl Native {
         let tab = self.get(MAIN, "videoHandling").to_string();
         let (opts, mut pix) = parse_help(&ffmpeg(&["-h", &format!("encoder={encoder}")])?);
         let mut p = Page::default();
-        p.at(&[&tab], "Geral");
-        pix.insert(0, "automático".into());
-        p.list("pix_fmt", "Formato de cor", &pix, "automático", "automático: o mais próximo do vídeo, sem perder bits quando o codec permite.");
-        p.text("b:v", "Taxa de bits", "", "Exemplo: 5M. Vazio: por qualidade.");
+        p.at(&[&tab], "General");
+        pix.insert(0, "auto".into());
+        p.list("pix_fmt", "Pixel format", &pix, "auto", "auto: the closest to the video, without losing bits when the codec allows it.");
+        p.text("b:v", "Bit rate", "", "Example: 5M. Empty: by quality.");
         if TWO_PASS.contains(&encoder) {
-            p.flag("twoPass", "Duas passagens", false, "Só com taxa de bits.");
+            p.flag("twoPass", "Two passes", false, "Only with a bit rate.");
         }
-        p.text("g", "Quadros entre chaves (GOP)", "", "");
-        p.text("bf", "Quadros B", "", "");
+        p.text("g", "Frames between keyframes (GOP)", "", "");
+        p.text("bf", "B-frames", "", "");
         p.text("threads", "Threads", "", "");
-        p.text("extra", "Argumentos livres", "", "Vão para o FFmpeg como estão. Exemplo: -x265-params aq-mode=3:zones=0,99,q=20");
-        p.at(&[&tab], "Opções do codec");
+        p.text("extra", "Free arguments", "", "Passed to FFmpeg as they are. Example: -x265-params aq-mode=3:zones=0,99,q=20");
+        p.at(&[&tab], "Codec options");
         for mut o in opts {
             let known: &[&str] = match (encoder, o.name.as_str()) {
                 ("libx264" | "libx265", "preset") => &["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"],
@@ -802,7 +851,7 @@ impl Native {
             }
         }
         kinds.sort();
-        let more = ["Vapoursynth", "Tempo e varredura", "FFmpeg"].map(String::from).to_vec();
+        let more = ["Vapoursynth", "Time and scan", "FFmpeg"].map(String::from).to_vec();
         self.out.send(Msg::Tabs(vec![main, more, kinds, vec!["Queue".into()]]));
     }
 
@@ -832,15 +881,22 @@ impl Native {
                 }
                 r
             }
-            Cmd::Add { start } => self.add(start),
+            Cmd::Add { start } => {
+                self.player = None;
+                self.add(start)
+            }
             Cmd::Job { action, id } => {
+                // The conversion needs the graphics card's memory.
+                if action == "start" {
+                    self.player = None;
+                }
                 queue::act(action, &id)?;
                 self.out.send(Msg::Jobs(queue::runs()));
                 Ok(())
             }
             Cmd::Preview { frame } => self.preview(frame),
             Cmd::Script => {
-                let m = self.media.as_ref().ok_or("Abra um vídeo primeiro")?;
+                let m = self.media.as_ref().ok_or("Open a video first")?;
                 self.out.send(Msg::Script(self.script(m, false)?.0));
                 Ok(())
             }
@@ -850,7 +906,7 @@ impl Native {
     }
 
     fn set(&mut self, model: &str, name: &str, value: &str) -> Res<()> {
-        let f = self.models.get(model).and_then(|l| l.iter().find(|f| f.name == name)).ok_or("Ajuste desconhecido")?;
+        let f = self.models.get(model).and_then(|l| l.iter().find(|f| f.name == name)).ok_or("Unknown setting")?;
         check(f, value)?;
         self.put(model, name, value);
         match (model, name) {
@@ -870,7 +926,7 @@ impl Native {
                 for file in value.split(';').map(str::trim).filter(|f| !f.is_empty()) {
                     let t = tracks(&probe(&["-show_streams"], Path::new(file))?, kind, Path::new(file), true);
                     if t.is_empty() {
-                        return Err(format!("Nada para usar em {file}"));
+                        return Err(format!("Nothing to use in {file}"));
                     }
                     found.extend(t);
                 }
@@ -885,9 +941,9 @@ impl Native {
                 old.iter().for_each(|(n, v)| self.put(model, n, v));
             }
             (CHAPTERS, "every") if !value.is_empty() => {
-                let step = value.replace(',', ".").parse::<f64>().ok().filter(|m| *m >= 0.1).ok_or("Minutos: um número a partir de 0.1")? * 60.0;
-                let end = self.media.as_ref().ok_or("Abra um vídeo primeiro")?.duration;
-                let list: Vec<String> = (0..).map(|i| i as f64 * step).take_while(|t| *t < end).enumerate().map(|(i, t)| format!("{} Capítulo {}", clock(t), i + 1)).collect();
+                let step = value.replace(',', ".").parse::<f64>().ok().filter(|m| *m >= 0.1).ok_or("Minutes: a number from 0.1")? * 60.0;
+                let end = self.media.as_ref().ok_or("Open a video first")?.duration;
+                let list: Vec<String> = (0..).map(|i| i as f64 * step).take_while(|t| *t < end).enumerate().map(|(i, t)| format!("{} Chapter {}", clock(t), i + 1)).collect();
                 self.put(CHAPTERS, "chapters", &list.join("; "));
             }
             (FILTER, "autoCrop") if value == "true" => self.auto_crop()?,
@@ -914,7 +970,7 @@ impl Native {
     }
 
     fn load(&mut self, path: &Path, stream: usize) -> Res<()> {
-        path.to_str().ok_or("O caminho do arquivo não é UTF-8")?;
+        path.to_str().ok_or("The file's path is not UTF-8")?;
         let m = read_media(path, stream)?;
         let new_file = self.media.as_ref().is_none_or(|old| old.path != m.path);
         self.put(MAIN, "input", &path.to_string_lossy());
@@ -925,17 +981,14 @@ impl Native {
         for n in ["cropLeft", "cropTop", "cropRight", "cropBottom"] {
             self.put(FILTER, n, "0");
         }
-        for (n, v) in [("autoCrop", "false"), ("cuts", ""), ("scan", "automática")] {
+        for (n, v) in [("autoCrop", "false"), ("cuts", ""), ("scan", "auto")] {
             self.put(FILTER, n, v);
         }
         self.put(FILTER, "inputParW", &m.video.par.0.to_string());
         self.put(FILTER, "inputParH", &m.video.par.1.to_string());
-        let interlaced = m.video.scan != "progressivo";
+        let interlaced = m.video.scan != "progressive";
         if self.on(CONFIG, "autoDeinterlace") {
             self.put(FILTER, "vsUseQTGMC", &interlaced.to_string());
-            if interlaced {
-                self.out.send(Msg::Notice { error: false, text: format!("Vídeo entrelaçado ({}): QTGMC ligado.", m.video.scan) });
-            }
         }
         self.put(CHAPTERS, "chapters", &m.chapters);
         self.put(CHAPTERS, "every", "");
@@ -954,6 +1007,9 @@ impl Native {
             }
         }
         self.out.send(Msg::Source(m.info.clone()));
+        if interlaced && self.on(CONFIG, "autoDeinterlace") {
+            self.out.send(Msg::Notice { error: false, text: format!("Interlaced video ({}): QTGMC enabled.", m.video.scan) });
+        }
         self.media = Some(m);
         if new_file {
             // The fields of the old tracks would come back as defaults.
@@ -968,7 +1024,7 @@ impl Native {
     }
 
     fn auto_crop(&mut self) -> Res<()> {
-        let m = self.media.as_ref().ok_or("Abra um vídeo primeiro")?;
+        let m = self.media.as_ref().ok_or("Open a video first")?;
         let (mut left, mut top, mut right, mut bottom) = (i64::MAX, i64::MAX, 0, 0);
         for i in 1..=5 {
             let at = (m.duration * i as f64 / 6.0).to_string();
@@ -990,7 +1046,7 @@ impl Native {
             }
         }
         if right == 0 {
-            return Err("Só achei quadros pretos".into());
+            return Err("Found only black frames".into());
         }
         let sides = [("cropLeft", left), ("cropTop", top), ("cropRight", m.video.width - right), ("cropBottom", m.video.height - bottom)];
         sides.iter().for_each(|(n, v)| self.put(FILTER, n, &v.to_string()));
@@ -1002,19 +1058,19 @@ impl Native {
         let side = |n: &str| self.number(FILTER, n);
         let crop = (m.video.width - side("cropLeft") - side("cropRight"), m.video.height - side("cropTop") - side("cropBottom"));
         if crop.0 < 2 || crop.1 < 2 {
-            return Err("O corte não deixa nada da imagem".into());
+            return Err("The crop leaves nothing of the picture".into());
         }
         let size = |n: &str| match self.get(FILTER, n) {
             "" => Ok(None),
-            t => t.parse::<i64>().ok().filter(|n| (16..=16384).contains(n)).map(Some).ok_or(format!("Tamanho inválido: {t}")),
+            t => t.parse::<i64>().ok().filter(|n| (16..=16384).contains(n)).map(Some).ok_or(format!("Invalid size: {t}")),
         };
         let par = (side("inputParW"), side("inputParH"));
         let (w, h, mut par) = geometry(crop, par, size("resizeWidth")?, size("resizeHeight")?, self.on(FILTER, "squarePixels"));
         if let Some(t) = self.given(FILTER, "outputPar") {
-            let (a, b) = t.split_once([':', '/']).ok_or("PAR da saída: use largura:altura")?;
+            let (a, b) = t.split_once([':', '/']).ok_or("Output PAR: use width:height")?;
             par = match (a.trim().parse(), b.trim().parse()) {
                 (Ok(a @ 1..), Ok(b @ 1..)) => reduce(a, b),
-                _ => return Err("PAR da saída: use largura:altura".into()),
+                _ => return Err("Output PAR: use width:height".into()),
             };
         }
         Ok((w, h, par))
@@ -1046,8 +1102,8 @@ impl Native {
         };
         let _ = writeln!(s, "motor.MATRIX = {matrix}");
         let reader = match self.get(CONFIG, "reader") {
-            "automático" if v.vfr => "BestSource",
-            "automático" => "L-SMASH",
+            "auto" if v.vfr => "BestSource",
+            "auto" => "L-SMASH",
             r => r,
         };
         let _ = match reader {
@@ -1056,8 +1112,8 @@ impl Native {
             "FFMS2" => writeln!(s, "clip = core.ffms2.Source({file}, track={}, cachefile={index} + '.ffindex')", v.index),
             _ => writeln!(s, "clip = core.lsmas.LWLibavSource({file}, stream_index={}, cachefile={index} + '.lwi')", v.index),
         };
-        let scan = if get("scan") == "automática" { v.scan } else { get("scan") };
-        let field = ["progressivo", "bff", "tff"].iter().position(|s| *s == scan).unwrap_or(0);
+        let scan = if get("scan") == "auto" { v.scan } else { get("scan") };
+        let field = ["progressive", "bff", "tff"].iter().position(|s| *s == scan).unwrap_or(0);
         let _ = writeln!(s, "clip = core.std.SetFrameProps(clip, _FieldBased={field}, _Matrix={matrix})\nsource = clip");
 
         let mut chain: Vec<(i64, String)> = vec![];
@@ -1069,10 +1125,10 @@ impl Native {
             chain.push((50, format!("clip = core.resize.{}(clip, {w}, {h})", get("resizeKernel"))));
         }
         if let Some(t) = self.given(FILTER, "expand") {
-            let (a, b) = t.split_once('x').and_then(|(a, b)| Some((a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?))).ok_or("Tamanho com bordas: use 1920x1080")?;
+            let (a, b) = t.split_once('x').and_then(|(a, b)| Some((a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?))).ok_or("Size with borders: use 1920x1080")?;
             let (x, y) = (a - w, b - h);
             if x < 0 || y < 0 {
-                return Err(format!("A imagem ({w}x{h}) não cabe em {t}"));
+                return Err(format!("The picture ({w}x{h}) does not fit in {t}"));
             }
             // Chroma needs even positions.
             let (l, u) = (x / 4 * 2, y / 4 * 2);
@@ -1127,33 +1183,48 @@ impl Native {
         Ok((s, needed))
     }
 
-    fn preview(&self, frame: u32) -> Res<()> {
-        let m = self.media.as_ref().ok_or("Abra um vídeo primeiro")?;
+    fn preview(&mut self, frame: u32) -> Res<()> {
+        let m = self.media.as_ref().ok_or("Open a video first")?;
+        let script = self.script(m, true)?.0;
         let dir = data_dir().join("previa");
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let file = dir.join("script.vpy");
-        fs::write(&file, self.script(m, true)?.0).map_err(|e| e.to_string())?;
-        motor(self.number(JOBS, "memory"), &["frame", &file.to_string_lossy(), &frame.to_string(), &dir.to_string_lossy()])?;
-        let load = |which: &str| -> Res<ColorImage> {
-            let img = image::open(dir.join(which)).map_err(|e| e.to_string())?.to_rgba8();
-            Ok(ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img))
+        let (file, log) = (dir.join("script.vpy"), dir.join("log"));
+        let args = ["serve", &file.to_string_lossy()];
+        let err = |e: std::io::Error| e.to_string();
+        // The old one goes first: two would need twice the memory.
+        let mut player = match self.player.take().filter(|p| p.script == script) {
+            Some(p) => p,
+            None => {
+                fs::create_dir_all(&dir).and_then(|_| fs::write(&file, &script)).map_err(err)?;
+                let mut c = python(self.number(JOBS, "memory"), &args);
+                c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(fs::File::create(&log).map_err(err)?);
+                let mut child = c.spawn().map_err(|e| format!("Could not start VapourSynth: {e}"))?;
+                let (ask, answer) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
+                Player { script, child, ask, answer }
+            }
         };
-        self.out.send(Msg::Preview { before: load("before.ppm")?, after: load("after.ppm")? });
+        match player.frame(frame) {
+            Ok([before, after]) => self.out.send(Msg::Preview { before, after }),
+            Err(_) => {
+                let status = player.child.wait().map_err(err)?;
+                return Err(failure(status, &String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()), &args));
+            }
+        }
+        self.player = Some(player);
         Ok(())
     }
 
     fn add(&mut self, start: bool) -> Res<()> {
-        let m = self.media.clone().ok_or("Abra um vídeo primeiro")?;
+        let m = self.media.clone().ok_or("Open a video first")?;
         let wanted = self.get(MAIN, "output").to_string();
         if !Path::new(&wanted).parent().is_some_and(Path::is_dir) || Path::new(&wanted).extension().is_none() {
-            return Err("Escolha um arquivo de saída, com extensão, em uma pasta que existe".into());
+            return Err("Choose an output file, with an extension, in a folder that exists".into());
         }
         let queued: Vec<PathBuf> = queue::runs().into_iter().filter(|r| r.state != "FINISHED").map(|r| r.output.into()).collect();
         let output = safe_output(&wanted, "", |p| p.exists() || queued.iter().any(|q| q == p));
         if output != Path::new(&wanted) {
             self.put(MAIN, "output", &output.to_string_lossy());
             self.send(MAIN);
-            self.out.send(Msg::Notice { error: false, text: format!("Saída ajustada para {}", output.display()) });
+            self.out.send(Msg::Notice { error: false, text: format!("Output changed to {}", output.display()) });
         }
         if self.encoder().is_some() && !self.models.contains_key(self.codec_model().unwrap_or("")) {
             self.build_codec()?;
@@ -1191,9 +1262,9 @@ impl Native {
         for pass in if two { &[1, 2][..] } else { &[0] } {
             let command = self.command(m, &part, dir, piped, *pass)?;
             self.out.send(Msg::Log(vec![command.clone()]));
-            steps.push(Step { kind: if *pass == 1 { "análise".into() } else { "conversão".into() }, command });
+            steps.push(Step { kind: if *pass == 1 { "analysis".into() } else { "conversion".into() }, command });
         }
-        steps.push(Step { kind: "renomear".into(), command: format!("mv -n -- {0} {1} && test ! -e {0}", quote(&part.to_string_lossy()), quote(&output.to_string_lossy())) });
+        steps.push(Step { kind: "rename".into(), command: format!("mv -n -- {0} {1} && test ! -e {0}", quote(&part.to_string_lossy()), quote(&output.to_string_lossy())) });
         let steps: Vec<Value> = steps.into_iter().map(|s| json!({"kind": s.kind, "command": s.command})).collect();
         Ok(json!({"output": output, "part": part, "frames": frames, "steps": steps,
             "memory": self.number(JOBS, "memory"), "nice": self.number(JOBS, "nice")}))
@@ -1220,13 +1291,13 @@ impl Native {
         let mut burn = None;
         for (i, t) in self.all_tracks(SUBS).into_iter().enumerate() {
             if self.get(MAIN, "subtitleHandling") != "ignore" && self.on(SUBS, &format!("s{i}.use")) && self.on(SUBS, &format!("s{i}.burn")) && burn.replace((i, t)).is_some() {
-                return Err("Só uma legenda pode ser queimada na imagem".into());
+                return Err("Only one subtitle can be burned into the picture".into());
             }
         }
 
         let encoder = self.encoder();
         if let Some(encoder) = encoder {
-            let model = self.codec_model().ok_or("Codec desconhecido")?;
+            let model = self.codec_model().ok_or("Unknown codec")?;
             let mut vf: Vec<String> = vec![];
             if piped {
                 let names = ["range", "colorspace", "color_primaries", "color_trc"];
@@ -1262,7 +1333,7 @@ impl Native {
             }
             o.push(format!("-c:v:0 {encoder}"));
             let value = |n: &str| self.get(model, n);
-            if value("pix_fmt") != "automático" {
+            if value("pix_fmt") != "auto" {
                 o.push(format!("-pix_fmt:v:0 {}", value("pix_fmt")));
             } else if encoder.ends_with("_nvenc") {
                 // FFmpeg would pick 4:2:2, which only the newest cards encode.
@@ -1288,13 +1359,13 @@ impl Native {
             }
             if pass > 0 {
                 if value("b:v").is_empty() {
-                    return Err("Duas passagens pedem uma taxa de bits".into());
+                    return Err("Two passes need a bit rate".into());
                 }
                 o.push(format!("-pass {pass} -passlogfile {}", quote(&dir.join("passagem").to_string_lossy())));
             }
         } else {
             if burn.is_some() {
-                return Err("Para queimar a legenda, o vídeo precisa ser convertido".into());
+                return Err("To burn a subtitle, the video must be converted".into());
             }
             o.push(format!("-map {picture} -c:v:0 copy"));
         }
@@ -1329,7 +1400,7 @@ impl Native {
             }
         };
         let mut place = |t: &Track, delay: &str| -> Res<usize> {
-            let ms = if delay.is_empty() { 0.0 } else { delay.parse::<f64>().map_err(|_| format!("Atraso inválido: {delay}"))? };
+            let ms = if delay.is_empty() { 0.0 } else { delay.parse::<f64>().map_err(|_| format!("Invalid delay: {delay}"))? };
             if !t.external && ms == 0.0 {
                 return Ok(main);
             }
@@ -1357,7 +1428,7 @@ impl Native {
             }
             for (field, filter) in [("gain", "volume"), ("tempo", "atempo")] {
                 if !get(field).is_empty() {
-                    let x: f64 = get(field).parse().map_err(|_| format!("Número inválido na faixa {}: {}", i + 1, get(field)))?;
+                    let x: f64 = get(field).parse().map_err(|_| format!("Invalid number in track {}: {}", i + 1, get(field)))?;
                     af.push(format!("{filter}={x}{}", if field == "gain" { "dB" } else { "" }));
                 }
             }
@@ -1368,7 +1439,7 @@ impl Native {
                 af.push(get("filter").into());
             }
             if codec == "copy" && (!af.is_empty() || !get("channels").is_empty() || !get("rate").is_empty()) {
-                return Err(format!("A faixa de áudio {} tem cortes ou ajustes que exigem conversão. Em Audio, use \"convert all\" ou \"custom\" com um codec.", i + 1));
+                return Err(format!("Audio track {} has cuts or settings that need conversion. Set Audio to \"convert all\" or \"custom\" with a codec.", i + 1));
             }
             let input = place(t, get("delay"))?;
             o.push(format!("-map {input}:{} -c:a:{n} {codec}", t.index));
@@ -1403,7 +1474,7 @@ impl Native {
                 continue;
             }
             if !cuts.is_empty() {
-                return Err("Legendas não acompanham os cortes. Queime a legenda na imagem ou desligue-a.".into());
+                return Err("Subtitles do not follow the cuts. Burn the subtitle into the picture or turn it off.".into());
             }
             let image = matches!(t.codec.as_str(), "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvb_subtitle");
             let codec = match ext {
@@ -1412,7 +1483,7 @@ impl Native {
                 "webm" if !image => "webvtt",
                 _ if mp4 && !image => "mov_text",
                 _ if mp4 && t.codec == "dvd_subtitle" => "copy",
-                _ => return Err(format!("A legenda {} ({}) não cabe em {ext}. Desligue-a, queime-a na imagem ou use MKV.", i + 1, t.codec)),
+                _ => return Err(format!("Subtitle {} ({}) does not fit in {ext}. Turn it off, burn it into the picture or use MKV.", i + 1, t.codec)),
             };
             let input = place(t, get("delay"))?;
             o.push(format!("-map {input}:{} -c:s:{n} {codec}", t.index));
@@ -1430,7 +1501,7 @@ impl Native {
         }
         if let Some(cover) = self.given(TAGS, "cover") {
             if !Path::new(cover).is_file() {
-                return Err(format!("Não achei a capa {cover}"));
+                return Err(format!("Cover picture not found: {cover}"));
             }
             let png = cover.to_lowercase().ends_with(".png");
             if ext == "mkv" {
@@ -1440,7 +1511,7 @@ impl Native {
                 inputs.push(format!("-i {}", quote(cover)));
                 o.push(format!("-map {}:0 -c:v:1 copy -disposition:v:1 attached_pic", inputs.len() - 1));
             } else {
-                return Err(format!("{ext} não aceita imagem de capa"));
+                return Err(format!("{ext} does not accept a cover picture"));
             }
         }
         // Times in the list are those of the whole file.
@@ -1460,7 +1531,7 @@ impl Native {
                 "videoLang" => meta(o, ":s:v:0", "language", &f.value),
                 "custom" => {
                     for pair in f.value.split(';').map(str::trim).filter(|p| !p.is_empty()) {
-                        let (k, v) = pair.split_once('=').ok_or(format!("Tag sem \"=\": {pair}"))?;
+                        let (k, v) = pair.split_once('=').ok_or(format!("Tag without \"=\": {pair}"))?;
                         meta(o, "", k.trim(), v.trim());
                     }
                 }
@@ -1473,7 +1544,7 @@ impl Native {
 
 /// "25", "23.976" or "24000/1001".
 fn rate(t: &str) -> Res<(u64, u64)> {
-    let bad = || format!("Taxa de quadros inválida: {t}");
+    let bad = || format!("Invalid frame rate: {t}");
     let (n, d) = match t.split_once('/') {
         Some((n, d)) => (n.trim().parse().map_err(|_| bad())?, d.trim().parse().map_err(|_| bad())?),
         None => {
@@ -1508,7 +1579,7 @@ fn shell_words(s: &str) -> Res<Vec<String>> {
     if any {
         words.push(word);
     }
-    if open.is_some() { Err("Aspas sem par nos argumentos livres".into()) } else { Ok(words) }
+    if open.is_some() { Err("Unmatched quote in the free arguments".into()) } else { Ok(words) }
 }
 
 /// A file name inside a filter graph: once for the option, once for the graph.
@@ -1525,7 +1596,7 @@ fn check(f: &Field, value: &str) -> Res<()> {
         Kind::Float => value.parse::<f64>().is_ok_and(|n| (f.min..=f.max).contains(&n)),
         Kind::Text => !value.contains(['\n', '\0']),
     };
-    if ok { Ok(()) } else { Err(format!("{}: valor recusado ({value})", f.label)) }
+    if ok { Ok(()) } else { Err(format!("{}: value not accepted ({value})", f.label)) }
 }
 
 #[cfg(test)]
@@ -1590,6 +1661,20 @@ mod tests {
         n.load(&clip, 0).unwrap();
         let v = n.media.as_ref().unwrap().video.clone();
         assert_eq!((v.par, v.scan, n.get(FILTER, "vsUseQTGMC")), ((213, 250), "tff", "true"));
+        // Near the end, so that reading ahead has to stop there; then one far back; then with another script.
+        for (frame, crop) in [(57, "0"), (58, "0"), (59, "0"), (3, "0"), (3, "8")] {
+            n.set(FILTER, "cropTop", crop).unwrap();
+            n.preview(frame).unwrap();
+            let (before, after) = rx.try_iter().find_map(|m| if let Msg::Preview { before, after } = m { Some((before, after)) } else { None }).unwrap();
+            assert_eq!((before.resolution(), after.resolution()), ([720, 480], [720, 480 - crop.parse::<usize>().unwrap()]));
+        }
+        n.set(FILTER, "cropTop", "0").unwrap();
+        n.set(FILTER, "vsUsestd.BoxBlur", "true").unwrap();
+        n.set(FILTER, "vsstd.BoxBlur:hradius", "-5").unwrap();
+        let report = n.preview(3).unwrap_err();
+        assert!(report.contains("radius") && report.contains("VAPOURSYNTH SCRIPT"), "{report}");
+        n.set(FILTER, "vsstd.BoxBlur:hradius", "").unwrap();
+        n.set(FILTER, "vsUsestd.BoxBlur", "false").unwrap();
         let convert = |n: &mut Native, name: &str, set: &[(&str, &str, &str)]| {
             n.set(MAIN, "output", &dir.join(name).to_string_lossy()).unwrap();
             for (m, f, v) in set {
@@ -1608,7 +1693,7 @@ mod tests {
             (m, s)
         };
         let (m, s) = convert(&mut n, "a.mkv", &[(MAIN, "videoHandling", "FFV1")]);
-        assert_eq!((m.video.par, m.video.scan, s["streams"][0]["pix_fmt"].as_str()), ((213, 250), "progressivo", Some("yuv422p10le")));
+        assert_eq!((m.video.par, m.video.scan, s["streams"][0]["pix_fmt"].as_str()), ((213, 250), "progressive", Some("yuv422p10le")));
         assert_eq!((m.audio.len(), m.subs.len(), m.attachments, m.audio[1].lang.as_str(), m.audio[0].codec.as_str()), (2, 1, 1, "por", "flac"));
         assert!(m.chapters.contains("Two") && (m.duration - 2.0).abs() < 0.1);
         let sound = [(MAIN, "videoHandling", "x265"), (MAIN, "audioHandling", "convert all"), (AUDIO, "a1.use", "false"), (AUDIO, "a0.delay", "250"), (FILTER, "squarePixels", "true"), (FILTER, "cropTop", "8")];

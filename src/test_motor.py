@@ -14,7 +14,9 @@ for expr in (
     assert abs(got - want) <= 1, (expr, got, want)
 try:
     motor.plain_expr("x[0,1] 2 *")
-    raise SystemExit("devia recusar")
+    raise SystemExit("should refuse")
 except KeyError:
     pass
+titles = [f["title"].lower() for f in motor.describe()]
+assert len(titles) > 300 and len(set(titles)) == len(titles)
 print("ok")

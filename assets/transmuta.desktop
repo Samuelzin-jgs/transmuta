@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Transmuta
-Comment=Conversor de vídeo
+Comment=Video converter
 Exec=transmuta %f
 Icon=transmuta
 Terminal=false

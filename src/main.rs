@@ -1,12 +1,14 @@
 mod engine;
 mod model;
 mod native;
+mod preview;
 mod problems;
 mod queue;
 
-use eframe::egui::{self, Align, Color32, ColorImage, Layout, RichText, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, Vec2, vec2};
 use engine::{Cmd, Dialog, Msg, Out};
 use model::*;
+use preview::Preview;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -24,7 +26,7 @@ fn main() -> eframe::Result {
     }
     let show = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
-        problems::save("Defeito do próprio Transmuta", &format!("{p}\n\nPILHA\n{}", std::backtrace::Backtrace::force_capture()));
+        problems::save("Fault in Transmuta itself", &format!("{p}\n\nSTACK\n{}", std::backtrace::Backtrace::force_capture()));
         show(p);
     }));
     let file = std::env::args_os().nth(1).map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p));
@@ -32,18 +34,23 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Transmuta")
             .with_app_id("transmuta")
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/transmuta.png")).expect("ícone embutido"))
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/transmuta.png")).expect("embedded icon"))
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([900.0, 560.0]),
+        // The window library takes dropped files only through X11, which a Wayland desktop offers too.
+        // shortcut: X11 for everybody, back to Wayland when winit 0.31 (it has drag and drop there) is in eframe.
+        event_loop_builder: std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()).then(|| {
+            Box::new(|b: &mut _| _ = winit::platform::x11::EventLoopBuilderExtX11::with_x11(b)) as eframe::EventLoopBuilderHook
+        }),
         ..Default::default()
     };
     eframe::run_native("transmuta", options, Box::new(|cc| Ok(Box::new(App::new(cc, file)))))
 }
 
 /// Pages of our own, opened from the "Tools" menu.
-const SEARCH: &str = "Procurar ajuste";
+const SEARCH: &str = "Find a setting";
 const SCRIPT: &str = "Script";
-const ERRORS: &str = "Erros";
+const ERRORS: &str = "Errors";
 
 struct App {
     tx: Sender<Cmd>,
@@ -79,9 +86,7 @@ struct App {
     all_model: String,
     runs: Vec<Run>,
     progress: Option<(f32, f32, String, String)>,
-    preview: Option<(TextureHandle, TextureHandle)>,
-    wipe: f32,
-    frame: u32,
+    preview: Preview,
     script: String,
     save_on_quit: bool,
     ask_close: bool,
@@ -132,9 +137,7 @@ impl App {
             all_model: "MainTabModel".into(),
             runs: vec![],
             progress: None,
-            preview: None,
-            wipe: 0.5,
-            frame: 0,
+            preview: Preview::new(),
             script: String::new(),
             save_on_quit: false,
             ask_close: false,
@@ -172,18 +175,19 @@ impl App {
                 Msg::Busy(b) => self.busy = b,
                 Msg::Notice { error, text } => {
                     if error {
+                        self.preview.failed();
                         // Our own engine has written a fuller report by now.
                         if !self.native {
-                            problems::save("Motor original", &text);
+                            problems::save("Original engine", &text);
                         }
                         self.problems = problems::load();
                     }
                     self.notice = Some((error, text));
                 }
                 Msg::Source(s) => {
-                    self.frame = s.frames / 2;
+                    self.preview.open(s.frames, s.fps);
                     self.source = Some(s);
-                    self.preview = None;
+                    self.notice = None;
                 }
                 Msg::Tabs(tabs) => {
                     // Only the codec tab changes its name; stay on it.
@@ -221,10 +225,10 @@ impl App {
                         let old = self.runs.iter().find(|o| o.id == new.id);
                         if old.is_some_and(|o| o.state != new.state) {
                             match new.state.as_str() {
-                                "FINISHED" => self.notice = Some((false, format!("Pronto: {}", new.output))),
+                                "FINISHED" => self.notice = Some((false, format!("Done: {}", new.output))),
                                 "CRASHED" => {
                                     let step = new.failed_step();
-                                    let t = format!("A conversão falhou na etapa \"{step}\": {}. Verifique se o contêiner aceita este codec.", new.output);
+                                    let t = format!("The conversion failed at step \"{step}\": {}. Check that the container accepts this codec.", new.output);
                                     self.notice = Some((true, t));
                                 }
                                 _ => {}
@@ -234,10 +238,7 @@ impl App {
                     self.runs = r;
                 }
                 Msg::Progress { percent, fps, rest, app } => self.progress = Some((percent, fps, rest, app)),
-                Msg::Preview { before, after } => {
-                    let load = |n: &str, i: ColorImage| ctx.load_texture(n, i, egui::TextureOptions::LINEAR);
-                    self.preview = Some((load("before", before), load("after", after)));
-                }
+                Msg::Preview { before, after } => self.preview.received(ctx, before, after),
                 Msg::Script(s) => self.script = s,
                 Msg::Dialog(d) => self.dialog = d,
                 Msg::Picked { output: false, path } => self.send(Cmd::Load(path)),
@@ -478,32 +479,32 @@ impl App {
     fn list_buttons(&mut self, ui: &mut Ui, model: &str, path: &[String]) {
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
         let (list, buttons): (&str, &[(&str, &str)]) = match path[..] {
-            ["Audio", "Base"] => ("audioQueue", &[("addAudioPushButton", "Adicionar faixa"), ("removeAudioPushButton", "Remover")]),
-            ["Subtitle"] => ("subtitleQueue", &[("addExternalSubPushButton", "Adicionar legenda"), ("removeExternalSubPushButton", "Remover")]),
+            ["Audio", "Base"] => ("audioQueue", &[("addAudioPushButton", "Add track"), ("removeAudioPushButton", "Remove")]),
+            ["Subtitle"] => ("subtitleQueue", &[("addExternalSubPushButton", "Add subtitle"), ("removeExternalSubPushButton", "Remove")]),
             ["Chapter"] => (
                 "Chapters",
                 &[
-                    ("addChaptersManuallyPushButton", "Adicionar a cada X min"),
-                    ("removeAllPushButton", "Remover todos"),
-                    ("importFromVideoPushButton", "Importar do vídeo"),
+                    ("addChaptersManuallyPushButton", "Add every X min"),
+                    ("removeAllPushButton", "Remove all"),
+                    ("importFromVideoPushButton", "Import from the video"),
                 ],
             ),
             ["Tags", "Streams"] => (
                 "taggingList",
                 &[
-                    ("addVideoTagPushButton", "Adicionar ao vídeo"),
-                    ("addAudioTagPushButton", "Adicionar ao áudio"),
-                    ("addSubtitleTagPushButton", "Adicionar à legenda"),
-                    ("removeTagPushButton", "Remover"),
+                    ("addVideoTagPushButton", "Add to video"),
+                    ("addAudioTagPushButton", "Add to audio"),
+                    ("addSubtitleTagPushButton", "Add to subtitle"),
+                    ("removeTagPushButton", "Remove"),
                 ],
             ),
-            ["Tags", "Container"] => ("taggingList", &[("addContainerTagPushButton", "Adicionar"), ("removeTagPushButton", "Remover")]),
+            ["Tags", "Container"] => ("taggingList", &[("addContainerTagPushButton", "Add"), ("removeTagPushButton", "Remove")]),
             _ => return,
         };
         let Some(value) = self.field(model, list).map(|f| f.value.replace(" :*: ", " · ")) else { return };
-        card(ui, "Lista", |ui| {
+        card(ui, "List", |ui| {
             if list == "audioQueue" {
-                self.row(ui, model, "audioInput", Some("Arquivo de áudio"));
+                self.row(ui, model, "audioInput", Some("Audio file"));
             }
             ui.horizontal_wrapped(|ui| {
                 for (widget, text) in buttons {
@@ -514,7 +515,7 @@ impl App {
                     }
                 }
             });
-            let shown = if value.is_empty() { RichText::new("Vazia").weak() } else { RichText::new(value).monospace().small() };
+            let shown = if value.is_empty() { RichText::new("Empty").weak() } else { RichText::new(value).monospace().small() };
             ui.add(egui::Label::new(shown).wrap());
         });
     }
@@ -530,7 +531,7 @@ impl App {
                 }
                 d.set_file_name(current.file_name().unwrap_or_default().to_string_lossy()).save_file()
             } else {
-                d.set_title("Abrir vídeo").pick_file()
+                d.set_title("Open video").pick_file()
             };
             if let Some(path) = picked {
                 out.send(Msg::Picked { output, path });
@@ -541,13 +542,13 @@ impl App {
     fn menu(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("Transmuta", |ui| {
-                if ui.button("Abrir vídeo…").clicked() {
+                if ui.button("Open video…").clicked() {
                     self.pick(false);
                 }
-                if ui.button("Créditos").clicked() {
+                if ui.button("Credits").clicked() {
                     self.credits = true;
                 }
-                if ui.button("Fechar").clicked() {
+                if ui.button("Close").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -555,12 +556,12 @@ impl App {
                 if ui.button(SEARCH).clicked() {
                     self.tab = SEARCH.into();
                 }
-                if ui.button("Script do Vapoursynth").clicked() {
+                if ui.button("Vapoursynth script").clicked() {
                     self.tab = SCRIPT.into();
                     self.send_with_edits(Cmd::Script);
                 }
                 ui.separator();
-                let other = if self.native { "Usar o motor original (Hybrid)" } else { "Usar o motor próprio" };
+                let other = if self.native { "Use the original engine (Hybrid)" } else { "Use Transmuta's own engine" };
                 if ui.button(other).clicked() {
                     let flag = engine::original_flag();
                     let done = if self.native {
@@ -569,21 +570,22 @@ impl App {
                         std::fs::remove_file(&flag)
                     };
                     self.notice = Some(match done {
-                        Ok(()) => (false, "Vale na próxima vez que o programa abrir.".into()),
+                        Ok(()) => (false, "Takes effect the next time the program opens.".into()),
                         Err(e) => (true, e.to_string()),
                     });
                 }
             });
             ui.menu_button("View", |ui| {
-                ui.checkbox(&mut self.show_preview, "Prévia");
-                ui.checkbox(&mut self.show_help, "Ajuda");
+                ui.checkbox(&mut self.show_preview, "Preview");
+                ui.checkbox(&mut self.preview.detached, "Preview in its own window");
+                ui.checkbox(&mut self.show_help, "Help");
             });
             ui.menu_button("Defaults", |ui| {
-                ui.checkbox(&mut self.save_on_quit, "Lembrar ajustes ao fechar")
+                ui.checkbox(&mut self.save_on_quit, "Remember settings on exit")
                     .on_hover_text(if self.native {
-                        "Grava os ajustes atuais como padrão em ~/.config/transmuta."
+                        "Saves the current settings as defaults in ~/.config/transmuta."
                     } else {
-                        "Grava os ajustes atuais como padrão em ~/.hybrid. O Hybrid original também passa a usá-los."
+                        "Saves the current settings as defaults in ~/.hybrid. The original Hybrid will use them too."
                     });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -616,10 +618,10 @@ impl App {
         ui.add_space(6.0);
         if let Some((error, text)) = self.notice.clone() {
             ui.horizontal(|ui| {
-                if ui.small_button("Fechar").clicked() {
+                if ui.small_button("Close").clicked() {
                     self.notice = None;
                 }
-                if error && self.tab != ERRORS && ui.small_button("Ver detalhes").clicked() {
+                if error && self.tab != ERRORS && ui.small_button("Show details").clicked() {
                     self.tab = ERRORS.into();
                 }
                 ui.add(egui::Label::new(RichText::new(text).color(if error { BAD } else { OK })).wrap());
@@ -628,10 +630,10 @@ impl App {
         if let Some((percent, fps, rest, app)) = &self.progress {
             let mut t = format!("{app}  {percent:.0}%");
             if *fps > 0.0 {
-                t += &format!("  ·  {fps:.1} quadros/s");
+                t += &format!("  ·  {fps:.1} fps");
             }
             if !rest.is_empty() {
-                t += &format!("  ·  faltam {rest}");
+                t += &format!("  ·  {rest} left");
             }
             ui.add(egui::ProgressBar::new(percent / 100.0).text(t).fill(ACCENT.gamma_multiply(0.55)));
         } else if let Some(b) = &self.busy {
@@ -644,19 +646,19 @@ impl App {
         ui.spacing_mut().interact_size.y = 32.0;
         ui.horizontal(|ui| {
             self.container(ui);
-            ui.label("Salvar em");
+            ui.label("Save to");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let go = egui::Button::new(RichText::new("Converter").strong().color(Color32::BLACK)).fill(ACCENT);
+                let go = egui::Button::new(RichText::new("Convert").strong().color(Color32::BLACK)).fill(ACCENT);
                 if ui.add_enabled(ready, go.min_size(vec2(110.0, 32.0))).clicked() {
                     self.notice = None;
                     self.send_with_edits(Cmd::Add { start: true });
                 }
-                let queue = egui::Button::new("Só pôr na fila").min_size(vec2(110.0, 32.0));
+                let queue = egui::Button::new("Add to queue").min_size(vec2(110.0, 32.0));
                 if ui.add_enabled(ready, queue).clicked() {
                     self.notice = None;
                     self.send_with_edits(Cmd::Add { start: false });
                 }
-                if ui.add_enabled(self.version.is_some(), egui::Button::new("Escolher…")).clicked() {
+                if ui.add_enabled(self.version.is_some(), egui::Button::new("Browse…")).clicked() {
                     self.pick(true);
                 }
                 if let Some(f) = self.field("MainTabModel", "output").cloned()
@@ -673,7 +675,7 @@ impl App {
         const M: &str = "MainTabModel";
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Abrir vídeo…").clicked() {
+                if ui.button("Open video…").clicked() {
                     self.pick(false);
                 }
                 if let Some(f) = self.field(M, "input").cloned()
@@ -697,8 +699,8 @@ impl App {
                 self.rows(ui, M, &processing);
                 let has_audio = self.source.as_ref().is_some_and(|s| !s.audio.is_empty());
                 if has_audio && self.main_value("audioHandling") == "ignore" {
-                    ui.label(RichText::new("O arquivo tem áudio, mas ele não vai para a saída.").color(ACCENT));
-                    if ui.button("Copiar todo o áudio").clicked() {
+                    ui.label(RichText::new("The file has audio, but it will not be in the output.").color(ACCENT));
+                    if ui.button("Copy all audio").clicked() {
                         self.set(M, "audioHandling", "passthrough all".into());
                     }
                 }
@@ -711,7 +713,7 @@ impl App {
                 });
             }
             card(&mut cols[2], "Video", |ui| match &self.source {
-                None => drop(ui.label(RichText::new("Abra um vídeo ou solte um arquivo na janela.").weak())),
+                None => drop(ui.label(RichText::new("Open a video or drop a file on the window.").weak())),
                 Some(s) => {
                     egui::Grid::new("source").spacing([16.0, 4.0]).show(ui, |ui| {
                         for (k, v) in &s.video {
@@ -741,15 +743,15 @@ impl App {
 
     fn errors(&mut self, ui: &mut Ui) {
         if self.problems.is_empty() {
-            ui.label(RichText::new("Nenhum erro registrado.").weak());
+            ui.label(RichText::new("No errors recorded.").weak());
             return;
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} registrados, o mais novo primeiro", self.problems.len())).weak());
-            if ui.button("Copiar o último").clicked() {
+            ui.label(RichText::new(format!("{} recorded, newest first", self.problems.len())).weak());
+            if ui.button("Copy the newest").clicked() {
                 ui.ctx().copy_text(self.problems[0].full.clone());
             }
-            if ui.button("Limpar a lista").on_hover_text("Apaga os relatórios de erro. Não mexe nos vídeos nem na fila.").clicked() {
+            if ui.button("Clear the list").on_hover_text("Deletes the error reports. Does not touch your videos or the queue.").clicked() {
                 problems::clear();
                 self.problems.clear();
             }
@@ -759,14 +761,14 @@ impl App {
                 card(ui, "", |ui| {
                     ui.horizontal(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Copiar tudo").clicked() {
+                            if ui.small_button("Copy all").clicked() {
                                 ui.ctx().copy_text(p.full.clone());
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&p.title).strong()).truncate()));
                         });
                     });
                     ui.add(egui::Label::new(RichText::new(&p.cause).color(BAD)).wrap().selectable(true));
-                    egui::CollapsingHeader::new("Detalhes").id_salt((&p.title, i)).default_open(i == 0).show(ui, |ui| {
+                    egui::CollapsingHeader::new("Details").id_salt((&p.title, i)).default_open(i == 0).show(ui, |ui| {
                         let detail = p.full.split_once("\n\n").map_or("", |d| d.1).trim_start();
                         ui.add(egui::Label::new(RichText::new(detail).monospace().small()).wrap().selectable(true));
                     });
@@ -779,7 +781,7 @@ impl App {
     fn container(&mut self, ui: &mut Ui) {
         let output = PathBuf::from(self.main_value("output"));
         let Some(ext) = output.extension().map(|e| e.to_string_lossy().into_owned()) else { return };
-        ui.label("Contêiner");
+        ui.label("Container");
         egui::ComboBox::from_id_salt("container").width(70.0).selected_text(&ext).show_ui(ui, |ui| {
             for e in ["mkv", "mp4", "mov", "webm", "avi", "m2ts", "ts"] {
                 if ui.selectable_label(e == ext, e).clicked() {
@@ -789,7 +791,7 @@ impl App {
         });
         if !self.native && self.main_value("videoHandling") == "ProRes" && ext != "mov" {
             ui.label(RichText::new("→ MOV").color(ACCENT))
-                .on_hover_text("O Hybrid erra ao montar ProRes em outros contêineres, então a saída será MOV.");
+                .on_hover_text("Hybrid fails to mux ProRes into other containers, so the output will be MOV.");
         }
     }
 
@@ -797,8 +799,8 @@ impl App {
     fn filter_search(&mut self, ui: &mut Ui) -> bool {
         let active = self.active_filters();
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar em todos os filtros").desired_width(240.0));
-            ui.toggle_value(&mut self.only_on, format!("Só os ligados ({})", active.len()));
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search all filters").desired_width(240.0));
+            ui.toggle_value(&mut self.only_on, format!("Only enabled ({})", active.len()));
         });
         let needle = self.search.to_lowercase();
         if needle.is_empty() && !self.only_on {
@@ -806,10 +808,10 @@ impl App {
         }
         let hits: Vec<usize> = (0..self.filters.len())
             .filter(|i| !self.only_on || active.contains(i))
-            .filter(|&i| self.filters[i].label.to_lowercase().contains(&needle))
+            .filter(|&i| [&self.filters[i].label, &self.models["FilteringModel"][self.filters[i].switch].name].iter().any(|t| t.to_lowercase().contains(&needle)))
             .collect();
         if hits.is_empty() {
-            ui.label(RichText::new("Nenhum filtro.").weak());
+            ui.label(RichText::new("No filters.").weak());
         }
         scroll(ui, |ui| hits.into_iter().for_each(|i| self.filter(ui, i, true)));
         true
@@ -826,9 +828,9 @@ impl App {
         let mut opened = false;
         egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
             .show_header(ui, |ui| {
-                let r = ui.add_enabled(switch.enabled, egui::Checkbox::new(&mut on, RichText::new(label).strong()));
+                let r = ui.add_enabled(switch.enabled, egui::Checkbox::new(&mut on, RichText::new(&label).strong()));
                 if r.hovered() {
-                    self.help = Some((switch.name.clone(), switch.pos.as_ref().map(|p| engine::plain(&p.tip)).unwrap_or(switch.tip.clone())));
+                    self.help = Some((format!("{label}  ({})", switch.name.trim_start_matches("vsUse")), switch.pos.as_ref().map(|p| engine::plain(&p.tip)).unwrap_or(switch.tip.clone())));
                 }
                 if r.changed() {
                     opened = on;
@@ -840,7 +842,7 @@ impl App {
             })
             .body(|ui| {
                 self.rows(ui, M, &basic);
-                egui::CollapsingHeader::new("Avançado: máscara, região, mesclagem").id_salt((&switch.name, "adv")).show(ui, |ui| {
+                egui::CollapsingHeader::new("Advanced: position, range, region, merge").id_salt((&switch.name, "adv")).show(ui, |ui| {
                     let prefix = switch.name.replacen("Use", "", 1);
                     for n in advanced {
                         // Hybrid's own labels repeat here ("binarize" once per mask), the names do not.
@@ -859,15 +861,15 @@ impl App {
     fn all(&mut self, ui: &mut Ui) {
         const LIMIT: usize = 150;
         const MODELS: [(&str, &str); 28] = [
-            ("MainTabModel", "Principal"),
-            ("AudioModel", "Áudio"),
-            ("SubtitleModel", "Legendas"),
-            ("ChapterModel", "Capítulos"),
+            ("MainTabModel", "Main"),
+            ("AudioModel", "Audio"),
+            ("SubtitleModel", "Subtitles"),
+            ("ChapterModel", "Chapters"),
             ("TagModel", "Tags"),
-            ("MuxingModel", "Contêiner"),
-            ("FilteringModel", "Filtros e imagem"),
-            ("JobManagerModel", "Fila"),
-            ("GlobalDataModel", "Geral e ferramentas"),
+            ("MuxingModel", "Container"),
+            ("FilteringModel", "Filters and picture"),
+            ("JobManagerModel", "Queue"),
+            ("GlobalDataModel", "General and tools"),
             ("x264Model", "x264"),
             ("x265Model", "x265"),
             ("SvtAv1Model", "SVT-AV1"),
@@ -896,7 +898,7 @@ impl App {
                     ui.selectable_value(&mut self.all_model, m.into(), label);
                 }
             });
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar por nome ou descrição").desired_width(300.0));
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search by name or description").desired_width(300.0));
         });
         let model = self.all_model.clone();
         self.need(&model);
@@ -923,14 +925,14 @@ impl App {
             let mut tab = None;
             for (t, name) in hits {
                 if tab.as_ref() != Some(&t) {
-                    heading(ui, if t.is_empty() { "Internos" } else { &t });
+                    heading(ui, if t.is_empty() { "Internal" } else { &t });
                     tab = Some(t);
                 }
                 self.row(ui, &model, &name, None);
             }
             if total > LIMIT {
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("Mostrando {LIMIT} de {total}. Use a busca para achar os outros.")).weak());
+                ui.label(RichText::new(format!("Showing {LIMIT} of {total}. Search to find the others.")).weak());
             }
         });
     }
@@ -938,7 +940,7 @@ impl App {
     fn queue(&mut self, ui: &mut Ui) {
         if self.runs.is_empty() {
             ui.add_space(20.0);
-            ui.label(RichText::new("A fila está vazia.").weak());
+            ui.label(RichText::new("The queue is empty.").weak());
             return;
         }
         let mut action = None;
@@ -948,33 +950,33 @@ impl App {
                     ui.horizontal(|ui| {
                         let done = r.jobs.iter().filter(|j| j.state == "FINISHED").count();
                         let (text, color) = match r.state.as_str() {
-                            "FINISHED" => ("Pronto".to_string(), OK),
-                            _ if r.active() => (format!("Etapa {} de {}", done + 1, r.jobs.len()), ACCENT),
-                            "CRASHED" => (format!("Falhou na etapa \"{}\"", r.failed_step()), BAD),
-                            _ if r.stopped() => ("Interrompido".into(), BAD),
-                            "WAITING" => ("Na fila".into(), ui.visuals().weak_text_color()),
+                            "FINISHED" => ("Done".to_string(), OK),
+                            _ if r.active() => (format!("Step {} of {}", done + 1, r.jobs.len()), ACCENT),
+                            "CRASHED" => (format!("Failed at step \"{}\"", r.failed_step()), BAD),
+                            _ if r.stopped() => ("Stopped".into(), BAD),
+                            "WAITING" => ("Queued".into(), ui.visuals().weak_text_color()),
                             s => (s.to_string(), BAD),
                         };
                         ui.label(RichText::new(text).color(color).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Remover").on_hover_text("Tira da fila. Não apaga o arquivo de saída.").clicked() {
+                            if ui.button("Remove").on_hover_text("Takes it off the queue. Does not delete the output file.").clicked() {
                                 action = Some(("remove", r.id.clone()));
                             }
                             if r.active() {
-                                if ui.button("Parar").clicked() {
+                                if ui.button("Stop").clicked() {
                                     action = Some(("stop", r.id.clone()));
                                 }
-                            } else if r.state != "FINISHED" && !r.stopped() && ui.add_enabled(!r.broken(), egui::Button::new("Iniciar")).clicked() {
+                            } else if r.state != "FINISHED" && !r.stopped() && ui.add_enabled(!r.broken(), egui::Button::new("Start")).clicked() {
                                 action = Some(("start", r.id.clone()));
                             }
                             ui.add(egui::Label::new(&r.output).truncate());
                         });
                     });
                     if r.broken() && r.state != "FINISHED" {
-                        let t = "Job com o defeito do Hybrid em ProRes: a etapa final falharia. Remova e converta de novo.";
+                        let t = "This job has Hybrid's ProRes fault: its last step would fail. Remove it and convert again.";
                         ui.label(RichText::new(t).color(BAD));
                     }
-                    egui::CollapsingHeader::new("Etapas").id_salt(&r.id).show(ui, |ui| {
+                    egui::CollapsingHeader::new("Steps").id_salt(&r.id).show(ui, |ui| {
                         for j in &r.jobs {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(&j.state).small().weak());
@@ -991,43 +993,29 @@ impl App {
         }
     }
 
-    fn preview(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Prévia").strong());
-            let can = self.source.is_some() && self.busy.is_none();
-            if ui.add_enabled(can, egui::Button::new("Atualizar")).clicked() {
-                self.send_with_edits(Cmd::Preview { frame: self.frame });
-            }
-        });
-        let last = self.source.as_ref().map_or(0, |s| s.frames.saturating_sub(1));
-        if last > 0 {
-            ui.spacing_mut().slider_width = (ui.available_width() - 130.0).max(80.0);
-            if ui.add(egui::Slider::new(&mut self.frame, 0..=last).text("quadro")).drag_stopped() {
-                self.send_with_edits(Cmd::Preview { frame: self.frame });
-            }
+    fn dropped(&mut self, ctx: &egui::Context) {
+        let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.first().map(|f| f.path().to_path_buf())));
+        if let Some(p) = dropped {
+            self.tab = "Base".into();
+            self.send(Cmd::Load(p));
+        } else if hovering {
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+            let all = ctx.content_rect();
+            p.rect_filled(all, 0.0, Color32::from_black_alpha(190));
+            p.rect_stroke(all.shrink(12.0), 8.0, (2.0, ACCENT), egui::StrokeKind::Inside);
+            p.text(all.center(), egui::Align2::CENTER_CENTER, "Drop to open", egui::FontId::proportional(24.0), ACCENT);
         }
-        let Some((before, after)) = &self.preview else {
-            ui.add_space(12.0);
-            ui.label(RichText::new("Compare o original com o resultado dos filtros em um quadro.").weak());
-            return;
-        };
-        let size = after.resolution_vec2();
-        let scale = (ui.available_width() / size.x).min((ui.available_height() - 30.0).max(60.0) / size.y);
-        let (rect, r) = ui.allocate_exact_size(size * scale, Sense::click_and_drag());
-        if let Some(p) = r.interact_pointer_pos() {
-            self.wipe = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        }
-        let x = rect.left() + rect.width() * self.wipe;
-        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        let p = ui.painter();
-        p.image(after.id(), rect, uv, Color32::WHITE);
-        let left = egui::Rect::from_min_max(rect.min, pos2(x, rect.bottom()));
-        p.with_clip_rect(left).image(before.id(), rect, uv, Color32::WHITE);
-        p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], (2.0, ACCENT));
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Original").small().weak());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new("Resultado").small().weak()));
+    }
+
+    /// The preview in a window of its own.
+    fn detached(&mut self, ctx: &egui::Context) {
+        let builder = egui::ViewportBuilder::default().with_title("Transmuta – Preview").with_app_id("transmuta").with_inner_size([960.0, 680.0]).with_min_inner_size([420.0, 320.0]);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("preview"), builder, |ui, _| {
+            self.dropped(&ui.ctx().clone());
+            egui::CentralPanel::default().show(ui, |ui| self.preview.ui(ui));
+            if ui.input(|i| i.viewport().close_requested()) {
+                self.preview.detached = false;
+            }
         });
     }
 
@@ -1045,7 +1033,7 @@ impl App {
                             self.dialog = None;
                         }
                     }
-                    if d.buttons.is_empty() && ui.button("Cancelar").clicked() {
+                    if d.buttons.is_empty() && ui.button("Cancel").clicked() {
                         engine::answer_dialog(d.id, None, self.out.clone());
                         self.dialog = None;
                     }
@@ -1060,27 +1048,27 @@ impl App {
                 egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
                     ui.add(egui::Label::new(&text).selectable(true));
                 });
-                ui.button("Fechar").clicked()
+                ui.button("Close").clicked()
             });
             self.credits = !(closed.inner || closed.should_close());
         }
         if self.ask_close {
             egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
                 ui.set_max_width(460.0);
-                ui.heading("Há uma conversão em andamento");
-                ui.label("Ela pode continuar sem a janela. Ao abrir o Transmuta de novo, você volta a acompanhá-la.");
+                ui.heading("A conversion is running");
+                ui.label("It can go on without the window. Open Transmuta again to follow it.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Continuar em segundo plano").clicked() {
+                    if ui.button("Continue in the background").clicked() {
                         self.close_now = true;
                     }
-                    if ui.button("Parar e fechar").clicked() {
+                    if ui.button("Stop and close").clicked() {
                         for r in self.runs.iter().filter(|r| r.active()) {
                             self.send(Cmd::Job { action: "stop", id: r.id.clone() });
                         }
                         self.quit();
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button("Cancel").clicked() {
                         self.ask_close = false;
                     }
                 });
@@ -1127,34 +1115,41 @@ impl eframe::App for App {
         };
         if let Some(e) = &self.fatal {
             return waiting(ui, &mut |ui| {
-                ui.heading("O motor não está disponível");
+                ui.heading("The engine is not available");
                 ui.label(e);
             });
         }
         if self.version.is_none() || self.quitting {
-            let t = if self.quitting { "Fechando o motor…" } else { "Iniciando o motor…" };
+            let t = if self.quitting { "Closing the engine…" } else { "Starting the engine…" };
             return waiting(ui, &mut |ui| {
                 ui.spinner();
                 ui.label(t);
             });
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
-        if let Some(p) = dropped {
-            self.tab = "Base".into();
-            self.send(Cmd::Load(p));
+        self.dropped(&ctx);
+        if self.preview.detached {
+            self.detached(&ctx);
+        }
+        match self.preview.request(&ctx) {
+            // Played frames come all the time and must not send what is still being typed.
+            Some((frame, true)) => self.send(Cmd::Preview { frame }),
+            Some((frame, false)) => self.send_with_edits(Cmd::Preview { frame }),
+            None => {}
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
         egui::Panel::bottom("footer").show(ui, |ui| self.footer(ui));
         let tab = self.tab.clone();
-        let preview = self.show_preview && !matches!(tab.as_str(), "Config" | "Jobs" | "Log" | SEARCH | SCRIPT | ERRORS);
+        let preview = self.show_preview && !self.preview.detached && !matches!(tab.as_str(), "Config" | "Jobs" | "Log" | SEARCH | SCRIPT | ERRORS);
+        // Nobody would see it.
+        self.preview.playing &= preview || self.preview.detached;
         if preview || self.show_help {
-            egui::Panel::right("side").default_size(320.0).min_size(240.0).show(ui, |ui| {
+            egui::Panel::right("side").default_size(400.0).min_size(260.0).show(ui, |ui| {
                 if self.show_help {
                     egui::Panel::bottom("help").resizable(true).default_size(if preview { 260.0 } else { 600.0 }).min_size(160.0).show(ui, |ui| {
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Ajuda").strong());
+                        ui.label(RichText::new("Help").strong());
                         match &self.help {
-                            None => drop(ui.label(RichText::new("Passe o mouse sobre um ajuste para ver o que ele faz.").weak())),
+                            None => drop(ui.label(RichText::new("Point at a setting to see what it does.").weak())),
                             Some((title, text)) => {
                                 ui.label(RichText::new(title).color(ACCENT));
                                 scroll(ui, |ui| drop(ui.label(text)));
@@ -1163,7 +1158,7 @@ impl eframe::App for App {
                     });
                 }
                 if preview {
-                    self.preview(ui);
+                    self.preview.ui(ui);
                 }
             });
         }
@@ -1176,7 +1171,7 @@ impl eframe::App for App {
                 ERRORS => return self.errors(ui),
                 SCRIPT => {
                     return scroll(ui, |ui| {
-                        if ui.button("Copiar").clicked() {
+                        if ui.button("Copy").clicked() {
                             ui.ctx().copy_text(self.script.clone());
                         }
                         ui.add(egui::Label::new(RichText::new(&self.script).monospace()).selectable(true));

@@ -1,4 +1,4 @@
-//! Error reports, one text file each, for the "Erros" tab. Files, because a job may fail without the window.
+//! Error reports, one text file each, for the "Errors" tab. Files, because a job may fail without the window.
 use crate::queue::data_dir;
 use std::fs;
 use std::path::PathBuf;
@@ -27,12 +27,12 @@ fn files() -> Vec<PathBuf> {
 
 /// Writes a report. `text` is the cause, then an empty line, then everything else that is known.
 pub fn save(doing: &str, text: &str) {
-    let now = Command::new("date").arg("+%d/%m/%Y %H:%M:%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let now = Command::new("date").arg("+%Y-%m-%d %H:%M:%S").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let (cause, detail) = text.split_once("\n\n").unwrap_or((text, ""));
     let memory = fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let memory: Vec<&str> = memory.lines().filter(|l| ["MemTotal", "MemAvailable", "SwapFree"].iter().any(|k| l.starts_with(k))).collect();
     let id = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let report = format!("{now}  {}\n{}\n\n{detail}\n\nMEMÓRIA DO COMPUTADOR\n{}\n", doing.replace('\n', " "), cause.trim(), memory.join("\n"));
+    let report = format!("{now}  {}\n{}\n\n{detail}\n\nMEMORY OF THE COMPUTER\n{}\n", doing.replace('\n', " "), cause.trim(), memory.join("\n"));
     let _ = fs::create_dir_all(dir()).and_then(|_| fs::write(dir().join(format!("{id}.txt")), report));
     let old = files();
     old.iter().take(old.len().saturating_sub(KEEP)).for_each(|f| drop(fs::remove_file(f)));
@@ -63,12 +63,12 @@ pub fn exit_text(status: std::process::ExitStatus) -> String {
     let signal = status.signal().or(status.code().map(|c| c - 128).filter(|s| [6, 9, 11, 15].contains(s)));
     match signal {
         // systemd ends the rest of the conversion with 15 after the kernel has killed one program with 9.
-        Some(s @ (9 | 15)) => format!("encerrado pelo sistema (sinal {s}). Quase sempre é falta de memória: o limite fica em Jobs."),
-        Some(11) => "um programa ou plugin quebrou (sinal 11, acesso inválido à memória).".into(),
-        Some(6) => "um programa ou plugin abortou (sinal 6).".into(),
-        Some(s) => format!("encerrado pelo sinal {s}."),
-        None if status.code() == Some(127) => "programa não encontrado (código 127).".into(),
-        None => format!("código de saída {}.", status.code().unwrap_or(-1)),
+        Some(s @ (9 | 15)) => format!("ended by the system (signal {s}). Almost always out of memory: the limit is in Jobs."),
+        Some(11) => "a program or plugin crashed (signal 11, invalid memory access).".into(),
+        Some(6) => "a program or plugin aborted (signal 6).".into(),
+        Some(s) => format!("ended by signal {s}."),
+        None if status.code() == Some(127) => "program not found (code 127).".into(),
+        None => format!("exit code {}.", status.code().unwrap_or(-1)),
     }
 }
 
@@ -91,7 +91,7 @@ pub fn cause(log: &str) -> String {
 
 pub fn cause_or_first(log: &str) -> String {
     let c = cause(log);
-    if c.is_empty() { log.lines().next().unwrap_or("sem mensagem").into() } else { c }
+    if c.is_empty() { log.lines().next().unwrap_or("no message").into() } else { c }
 }
 
 #[cfg(test)]
@@ -108,8 +108,8 @@ mod tests {
         let script = "Script evaluation failed:\nRuntimeError: QTGMC: bad\n[in#0] [error] Header too large.";
         assert_eq!(cause(script), "Script evaluation failed:\nRuntimeError: QTGMC: bad");
         let s = std::process::Command::new("bash").args(["-c", "exit 137"]).status().unwrap();
-        assert!(exit_text(s).contains("falta de memória"));
+        assert!(exit_text(s).contains("out of memory"));
         let s = std::process::Command::new("bash").args(["-c", "exit 187"]).status().unwrap();
-        assert_eq!(exit_text(s), "código de saída 187.");
+        assert_eq!(exit_text(s), "exit code 187.");
     }
 }

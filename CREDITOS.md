@@ -1,29 +1,29 @@
-# Créditos
+# Credits
 
-O Transmuta é uma janela e um motor sobre o trabalho destas pessoas. Obrigado a todas.
+Transmuta is a window and an engine on top of the work of these people. Thank you all.
 
-- **Hybrid**, de Selur: a organização da janela vem dele, assim como o conjunto de plugins, que ele reuniu e compilou.
-- **FFmpeg**: lê, codifica e grava os vídeos. Não vem no pacote, é o do seu sistema. https://ffmpeg.org
+- **Hybrid**, by Selur: the layout of the window comes from it, and so does the set of plugins, which he collected and built.
+- **FFmpeg**: reads, encodes and writes the videos. Not in the package, it is the one of your system. https://ffmpeg.org
 - **Python** (PSF-2.0): https://python.org
-- **egui**, de Emil Ernerfeldt, e as outras bibliotecas Rust listadas em `Cargo.toml`.
+- **egui**, by Emil Ernerfeldt, and the other Rust libraries listed in `Cargo.toml`.
 
-## Plugins e bibliotecas do pacote
+## Plugins and libraries in the package
 
-Os textos das licenças que vieram com cada um estão em `runtime/lib/python3.14/site-packages/*.dist-info`.
-O código-fonte está no endereço indicado.
+The licence texts that came with each are in `runtime/lib/python3.14/site-packages/*.dist-info`.
+The source code is at the address given.
 
-| Nome | Versão | Autores | Licença | Endereço |
+| Name | Version | Authors | Licence | Address |
 |---|---|---|---|---|
 | adaptivegrain | 0.5.0 | kageru | MIT | https://github.com/kageru/adaptivegrain |
 | AddGrain |  | HolyWu | GPL-3.0 | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-AddGrain |
 | akarin | 1.5.0 | Akarin | LGPL-3.0-only | https://github.com/Jaded-Encoding-Thaumaturgy/akarin-vapoursynth-plugin |
 | Anime4KCPP |  | TianZerL | GPL-3.0 | https://github.com/TianZerL/Anime4KCPP |
-| assrender | 0.39.2 | pinterf, vadosnaprimer | não declarada | https://github.com/pinterf/assrender |
+| assrender | 0.39.2 | pinterf, vadosnaprimer | not declared | https://github.com/pinterf/assrender |
 | atools | 0.1.1 | ropagr | MIT | https://github.com/ropagr/VS-AudioTools |
 | autolevels | 1.1.0 | Selur, frustum, Theodor Anschütz | GPL-2.0-or-later | https://github.com/Selur/AutoLevels |
 | AvsInpaint |  | pinterf | GPL-2.0 | https://github.com/pinterf/AvsInpaint |
 | awarp | 3.1 | HolyWu | MIT | https://github.com/HolyWu/VapourSynth-AWarp |
-| awarpsharp2 | 4.3.1 | dubhater, SEt, Selur (esta versão) | GPL | https://github.com/Selur/vapoursynth-awarpsharp2 |
+| awarpsharp2 | 4.3.1 | dubhater, SEt, Selur (this version) | GPL | https://github.com/Selur/vapoursynth-awarpsharp2 |
 | awarpsharpmt | 3.2.0 | Selur, jpsdr | GPL-2.0-or-later | https://github.com/Selur/aWarpSharpMT |
 | bestsource | 23 | Fredrik Mellbin, vapoursynth | MIT | https://github.com/vapoursynth/bestsource |
 | bifrost | 4.0 | Fredrik Mellbin, dubhatervapoursynth | WTFPL | https://github.com/dubhatervapoursynth/vapoursynth-bifrost |
@@ -54,7 +54,7 @@ O código-fonte está no endereço indicado.
 | dust | 1.0.0 | Selur, schpuppa-art, Steady | MIT | https://github.com/Selur/Dust |
 | edgefixer | 3.0 | Fredrik Mellbin, sekrit-twc | WTFPL | https://github.com/sekrit-twc/EdgeFixer |
 | edgemasks | 5.0 | HolyWu | Apache-2.0 AND MIT | https://github.com/HolyWu/VapourSynth-EdgeMasks |
-| eedi2 | 9.0.2 | HolyWu, Selur (esta versão) | GPL-2.0 | https://github.com/Selur/VapourSynth-EEDI2 |
+| eedi2 | 9.0.2 | HolyWu, Selur (this version) | GPL-2.0 | https://github.com/Selur/VapourSynth-EEDI2 |
 | eedi3 | 10.0 | HomeOfVapourSynthEvolution | GPL-2.0-or-later | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3 |
 | eedi3vk2 | 1.0 | HolyWu | GPL-3.0-or-later | https://github.com/HolyWu/VapourSynth-eedi3vk2 |
 | exblend | 2.1.1 | Selur, StainlessS | GPL-2.0-or-later | https://github.com/Selur/ExBlend |
@@ -63,10 +63,10 @@ O código-fonte está no endereço indicado.
 | ffms2 | 5.4.0 | Derek Buitenhuis, FFMS | MIT | https://github.com/FFMS/ffms2/ |
 | fillborders | 5.0 | Fredrik Mellbin, dubhatervapoursynth | WTFPL | https://github.com/dubhatervapoursynth/vapoursynth-fillborders |
 | fmtconv | 31.1 | Laurent de Soras | WTFPL | https://gitlab.com/EleonoreMizo/fmtconv |
-| frfun7 | 1.1 | dubhater, Selur (esta versão) | GPL | https://github.com/Selur/vapoursynth-frfun7 |
+| frfun7 | 1.1 | dubhater, Selur (this version) | GPL | https://github.com/Selur/vapoursynth-frfun7 |
 | ftf | 6.1.1 | IFeelBloated | GPL-3.0 | https://github.com/IFeelBloated/Fix-Telecined-Fades |
 | grwrld | 1.0.4 | Asd-g | GPL-3.0 | https://github.com/Asd-g/AviSynthPlus-grayworld |
-| hqdn3d | 1.1.2 | Hinterwaeldlers, Selur (esta versão) | GPL | https://github.com/Selur/vapoursynth-hqdn3d |
+| hqdn3d | 1.1.2 | Hinterwaeldlers, Selur (this version) | GPL | https://github.com/Selur/vapoursynth-hqdn3d |
 | hysteresis | 1.5.0 | sgt0 | MIT | https://github.com/sgt0/vapoursynth-hysteresis |
 | interlace | 4 | ifb | LGPL-2.1-or-later | https://github.com/ifb/vapoursynth-interlace |
 | iscombed | 2.1 | HolyWu | GPL-3.0-or-later | https://github.com/HolyWu/VapourSynth-IsCombed |
@@ -87,16 +87,16 @@ O código-fonte está no endereço indicado.
 | nlm-ispc | 4.1 | WolframRhodium, Ichunjo | GPL-3.0-or-later | https://github.com/Ichunjo/vapoursynth-nlm-ispc |
 | nnedi3vk | 1.0 | HolyWu | GPL-3.0-or-later | https://github.com/HolyWu/VapourSynth-nnedi3vk |
 | numpy | 2.5.5 | Travis E. Oliphant et al. | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | https://numpy.org |
-| nvidia-cuda-nvrtc | 13.5.37 | Nvidia CUDA Installer Team | NVIDIA (redistribuível) | https://developer.nvidia.com/cuda-zone |
+| nvidia-cuda-nvrtc | 13.5.37 | Nvidia CUDA Installer Team | NVIDIA (redistributable) | https://developer.nvidia.com/cuda-zone |
 | open-svpflow | 0.1.3 | z1xus | Apache-2.0 | https://smoothie.z1x.us |
 | oxidctf | 0.1.0 | sgt0 | MPL-2.0 | https://github.com/sgt0/oxidctf |
 | psutil | 7.2.2 | Giampaolo Rodola | BSD-3-Clause | https://github.com/giampaolo/psutil |
 | Pygments | 2.21.0 | Georg Brandl | BSD-2-Clause | https://pygments.org |
 | readmpls | 7.0 | HolyWu | LGPL-3.0-or-later | https://github.com/HolyWu/VapourSynth-ReadMpls |
-| realcugan-ncnn-vulkan | 1.1.2 | Kiyamou, nihui, bilibili, Selur (esta versão) | MIT License | https://github.com/Selur/VapourSynth-RealCUGAN-ncnn-Vulkan |
-| realsr-ncnn-vulkan | 1.1.2 | Kiyamou, nihui, Selur (esta versão) | MIT License | https://github.com/Selur/VapourSynth-RealSR-ncnn-Vulkan |
-| reduceflicker | 1.0.3 | chikuzen, Selur (esta versão) | LGPL | https://github.com/Selur/ReduceFlicker |
-| remapframes | 1.1.1 | Irrational Encoding Wizardry, Selur (esta versão) | BSD 2-Clause License | https://github.com/Selur/Vapoursynth-RemapFrames |
+| realcugan-ncnn-vulkan | 1.1.2 | Kiyamou, nihui, bilibili, Selur (this version) | MIT License | https://github.com/Selur/VapourSynth-RealCUGAN-ncnn-Vulkan |
+| realsr-ncnn-vulkan | 1.1.2 | Kiyamou, nihui, Selur (this version) | MIT License | https://github.com/Selur/VapourSynth-RealSR-ncnn-Vulkan |
+| reduceflicker | 1.0.3 | chikuzen, Selur (this version) | LGPL | https://github.com/Selur/ReduceFlicker |
+| remapframes | 1.1.1 | Irrational Encoding Wizardry, Selur (this version) | BSD 2-Clause License | https://github.com/Selur/Vapoursynth-RemapFrames |
 | RemoveDirt |  | pinterf | GPL-2.0 | https://github.com/pinterf/RemoveDirt |
 | resize2 | 0.5.1 | Jaded-Encoding-Thaumaturgy | LGPL-2.1 | https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2 |
 | Retinex |  | mawen1250 | GPL-3.0 | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex |
@@ -106,7 +106,7 @@ O código-fonte está no endereço indicado.
 | scxvid | 3.0 | Fredrik Mellbin, dubhatervapoursynth | GPL-2.0 | https://github.com/dubhatervapoursynth/vapoursynth-scxvid |
 | smoothuv | 1.1.1 | dubhater | GPL | https://github.com/dubhatervapoursynth/vapoursynth-smoothuv |
 | sneedif | 4.3 | Setsugen no ao | WTFPL AND GPL-3.0-or-later AND BSD-3-Clause | https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-SNEEDIF |
-| srmd-ncnn-vulkan | 1.1.1 | Kiyamou, nihui, Selur (esta versão) | MIT License | https://github.com/Selur/VapourSynth-SRMD-ncnn-Vulkan |
+| srmd-ncnn-vulkan | 1.1.1 | Kiyamou, nihui, Selur (this version) | MIT License | https://github.com/Selur/VapourSynth-SRMD-ncnn-Vulkan |
 | subtext | 7.0 | Fredrik Mellbin, vapoursynth | MIT | https://github.com/vapoursynth/subtext |
 | TCanny |  | HolyWu | GPL-3.0 | https://github.com/HomeOfVapourSynthEvolution/VapourSynth-TCanny |
 | TCannyX |  | AmusementClub | GPL-3.0 | https://github.com/AmusementClub/vapoursynth-tcannyx |
@@ -114,7 +114,7 @@ O código-fonte está no endereço indicado.
 | tivtc | 4 | Fredrik Mellbin, dubhatervapoursynth | GPL-2.0 | https://github.com/dubhatervapoursynth/vapoursynth-tivtc |
 | typing_extensions | 4.16.0 | Guido van Rossum, Jukka Lehtosalo, Łukasz Langa, Michael Lee, python | PSF-2.0 | https://github.com/python/typing_extensions |
 | VapourSynth | 82 | Fredrik Mellbin | LGPL-2.1-or-later | https://www.vapoursynth.com/ |
-| vcm | 1.0.2 | vcmohan, Selur (esta versão) | GPL | https://github.com/Selur/vcm |
+| vcm | 1.0.2 | vcmohan, Selur (this version) | GPL | https://github.com/Selur/vcm |
 | vfrtocfr | 1.1.0 | Irrational Encoding Wizardry | BSD 3-Clause License | https://github.com/Irrational-Encoding-Wizardry/Vapoursynth-VFRToCFR |
 | vinverse | 0.9.6 | Asd-g | MIT | https://github.com/Asd-g/vinverse |
 | vivtc | 2.0 | Fredrik Mellbin, vapoursynth | MIT | https://github.com/vapoursynth/vivtc |

@@ -92,11 +92,11 @@ impl Client {
 
     /// Err carries Hybrid's own explanation.
     fn answer(r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Res<Value> {
-        let mut r = r.map_err(|e| format!("Sem resposta do motor: {e}"))?;
+        let mut r = r.map_err(|e| format!("No answer from the engine: {e}"))?;
         let ok = r.status().is_success();
         // The filter descriptions are 8.8 MB in Hybrid 2026.12.02.1, close to ureq's default limit of 10 MB.
         let v: Value = r.body_mut().with_config().limit(256 << 20).read_json().map_err(|e| e.to_string())?;
-        if ok { Ok(v) } else { Err(v["error"].as_str().unwrap_or("O Hybrid recusou o pedido").into()) }
+        if ok { Ok(v) } else { Err(v["error"].as_str().unwrap_or("Hybrid refused the request").into()) }
     }
 
     pub fn get(&self, path: &str, query: &[(&str, &str)]) -> Res<Value> {
@@ -140,7 +140,7 @@ fn base_dir() -> Res<PathBuf> {
     // /tmp is shared: a folder made by someone else could hand us a fake engine.
     let owner = fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
     if !owner.is_dir() || owner.uid() != me {
-        return Err(format!("{} pertence a outro usuário", dir.display()));
+        return Err(format!("{} belongs to another user", dir.display()));
     }
     Ok(dir)
 }
@@ -158,7 +158,7 @@ fn find_appimage() -> Res<PathBuf> {
         .filter(|p| p.extension().is_some_and(|e| e == "AppImage"))
         .max()
         .ok_or_else(|| {
-            format!("Nenhum AppImage do Hybrid em {}. Indique o arquivo na variável HYBRID_APPIMAGE.", dir.display())
+            format!("No Hybrid AppImage in {}. Set the variable HYBRID_APPIMAGE to the file.", dir.display())
         })
 }
 
@@ -182,7 +182,7 @@ fn connect() -> Res<Client> {
         return Ok(c);
     }
     if hybrid_running() {
-        return Err("O Hybrid original está aberto. Feche-o primeiro: os dois gravam a mesma fila em ~/.hybrid.".into());
+        return Err("The original Hybrid is open. Close it first: both write the same queue in ~/.hybrid.".into());
     }
     let _ = fs::remove_file(&file);
     let app = find_appimage()?;
@@ -195,7 +195,7 @@ fn connect() -> Res<Client> {
         .stdout(log)
         .process_group(0) // Ctrl+C in a terminal must not kill a running encode.
         .spawn()
-        .map_err(|e| format!("Não consegui iniciar {}: {e}", app.display()))?;
+        .map_err(|e| format!("Could not start {}: {e}", app.display()))?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(90) {
         if let Some(c) = read() {
@@ -203,12 +203,12 @@ fn connect() -> Res<Client> {
             return Ok(c);
         }
         if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!("O Hybrid fechou ao iniciar ({status}). Veja {}/engine.log", dir.display()));
+            return Err(format!("Hybrid closed while starting ({status}). See {}/engine.log", dir.display()));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
     let _ = child.kill();
-    Err(format!("O Hybrid não respondeu em 90 s. Veja {}/engine.log", dir.display()))
+    Err(format!("Hybrid did not answer within 90 s. See {}/engine.log", dir.display()))
 }
 
 const FILTERS: &str = "FilteringModel";
@@ -257,9 +257,9 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
     for cmd in rx {
         let quit = matches!(cmd, Cmd::Quit { .. });
         let label = match &cmd {
-            Cmd::Load(_) => Some("Analisando o arquivo…"),
-            Cmd::Preview { .. } => Some("Gerando a prévia…"),
-            Cmd::Add { .. } => Some("Montando os jobs…"),
+            Cmd::Load(_) => Some("Analysing the file…"),
+            Cmd::Preview { .. } => Some("Rendering the preview…"),
+            Cmd::Add { .. } => Some("Building the jobs…"),
             _ => None,
         };
         out.send(Msg::Busy(label.map(Into::into)));
@@ -367,7 +367,7 @@ impl Worker {
     }
 
     fn load(&mut self, path: &Path) -> Res<()> {
-        let path_text = path.to_str().ok_or("O caminho do arquivo não é UTF-8")?;
+        let path_text = path.to_str().ok_or("The file's path is not UTF-8")?;
         let mut since = self.c.last_event()?;
         self.c.post("/input", json!({"path": path_text}))?;
         let start = Instant::now();
@@ -384,7 +384,7 @@ impl Worker {
                 }
             }
             if start.elapsed() > Duration::from_secs(300) {
-                return Err("A análise passou de 5 minutos".into());
+                return Err("The analysis took more than 5 minutes".into());
             }
             std::thread::sleep(Duration::from_millis(150));
         }
@@ -424,7 +424,7 @@ impl Worker {
         let wanted = self.c.value("MainTabModel", "output")?;
         let parent = Path::new(&wanted).parent().filter(|p| p.is_dir());
         if parent.is_none() {
-            return Err("Escolha um arquivo de saída em uma pasta que existe".into());
+            return Err("Choose an output file in a folder that exists".into());
         }
         let queued: Vec<PathBuf> = parse_runs(&self.c.get("/jobs", &[])?)
             .into_iter()
@@ -435,7 +435,7 @@ impl Worker {
         if output != Path::new(&wanted) {
             self.c.set("MainTabModel", "output", &output.to_string_lossy())?;
             self.model("MainTabModel")?;
-            let text = format!("Saída ajustada para {}", output.display());
+            let text = format!("Output changed to {}", output.display());
             self.out.send(Msg::Notice { error: false, text });
         }
         let since = self.c.last_event()?;
@@ -456,7 +456,7 @@ impl Worker {
         if ids.is_empty() {
             let (events, _) = self.c.events(since, "HERROR,HPOPUP")?;
             let why: Vec<String> = events.iter().map(|e| plain(&text(&e["text"]))).collect();
-            return Err(if why.is_empty() { "O Hybrid não criou o job".into() } else { why.join("\n") });
+            return Err(if why.is_empty() { "Hybrid did not create the job".into() } else { why.join("\n") });
         }
         if start {
             for id in ids {
@@ -476,7 +476,7 @@ impl Worker {
         let load = |which: &str| -> Res<ColorImage> {
             let png = v["result"]["frames"][0][which]["png"].as_str().ok_or_else(|| {
                 let e = text(&v["error"]);
-                if e.is_empty() { "A prévia não gerou imagem".to_string() } else { plain(&e) }
+                if e.is_empty() { "The preview gave no picture".to_string() } else { plain(&e) }
             })?;
             let img = image::open(png).map_err(|e| e.to_string())?.to_rgba8();
             Ok(ColorImage::from_rgba_unmultiplied([img.width() as _, img.height() as _], &img))
@@ -547,7 +547,7 @@ fn watch(c: Client, out: Out) {
             Err(e) => {
                 failures += 1;
                 if failures == 5 {
-                    return out.send(Msg::Fatal(format!("O motor do Hybrid parou de responder. {e}")));
+                    return out.send(Msg::Fatal(format!("Hybrid's engine stopped answering. {e}")));
                 }
             }
         }

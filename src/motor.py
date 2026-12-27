@@ -3,32 +3,273 @@ import enum
 import inspect
 import json
 import re
+import os
 import sys
+from collections import Counter
 
 import vapoursynth as vs
 
 core = vs.core
 
 SETS = {
-    "vsdeinterlace": "Desentrelaçar", "vsdenoise": "Ruído", "vsdehalo": "Halos", "vsdeband": "Faixas e grão",
-    "vsaa": "Serrilhado", "vsrgtools": "Nitidez e desfoque", "vsscale": "Escala", "vsmasktools": "Máscaras",
+    "vsdeinterlace": "Deinterlacing", "vsdenoise": "Noise", "vsdehalo": "Halos", "vsdeband": "Banding and grain",
+    "vsaa": "Aliasing", "vsrgtools": "Sharpening and blur", "vsscale": "Scaling", "vsmasktools": "Masks",
 }
 SPACES = {
-    "Desentrelaçar": "bwdif eedi2 eedi3m eedi3vk2 fieldhint nnedi3vk sneedif znedi3 tivtc vivtc vinverse sangnom interlace iscombed bifrost ftf fb",
-    "Ruído": "bm3d bm3dvk bm3dvk2 knlm knlmvk nlm_ispc neo_fft neo_minideen neo_smo neo_vd dfttest2_cpu dctf deen hqdn3d vsfeel zsmooth frfun7 srmdnv mvu mvgpu mv removedirt focus2 smoothuv cdef oxidctf",
-    "Nitidez e desfoque": "cas awarp awarpsharpmt warp tcanny tcannyx sharp",
-    "Faixas e grão": "grain noise placebo adg",
-    "Blocos e artefatos": "deblock pp7 dedot decross dotkill descratch despot dust defreq deflicker rdfl edgefixer bore scd scxvid",
-    "Escala": "descale fmtc resize resize2 dpid anime4kcpp rcnv rsnv zit",
-    "Cor": "autolevels grwrld retinex timecube vcm lghost",
-    "Quadros e legendas": "sub assrender text remap vfrtocfr exblend svp1 svp2",
+    "Deinterlacing": "bwdif eedi2 eedi3m eedi3vk2 fieldhint nnedi3vk sneedif znedi3 tivtc vivtc vinverse sangnom interlace iscombed bifrost ftf fb",
+    "Noise": "bm3d bm3dvk bm3dvk2 knlm knlmvk nlm_ispc neo_fft neo_minideen neo_smo neo_vd dfttest2_cpu dctf deen hqdn3d vsfeel zsmooth frfun7 srmdnv mvu mvgpu mv removedirt focus2 smoothuv cdef oxidctf",
+    "Sharpening and blur": "cas awarp awarpsharpmt warp tcanny tcannyx sharp",
+    "Banding and grain": "grain noise placebo adg",
+    "Blocks and artefacts": "deblock pp7 dedot decross dotkill descratch despot dust defreq deflicker rdfl edgefixer bore scd scxvid",
+    "Scaling": "descale fmtc resize resize2 dpid anime4kcpp rcnv rsnv zit",
+    "Colour": "autolevels grwrld retinex timecube vcm lghost",
+    "Frames and subtitles": "sub assrender text remap vfrtocfr exblend svp1 svp2",
 }
 SPACE = {n: c for c, names in SPACES.items() for n in names.split()}
 # Not filters: sources, output helpers and functions that only return data.
 SKIP_SPACE = {"bs", "ffms2", "lsmas", "d2v", "mpls", "akarin", "cranexpr", "avsinpaint", "mv", "mvu", "mvgpu", "svp1", "composite"}
 SKIP_NAME = re.compile(r"(?i)source|version|info|listdevices|output|cache|gpuupload|gpudownload|setvideo|clearframeprops|modifyframe|frameeval|proptoclip|splitplanes|setframeprop|applylog|aggregate|opp2rgb|^lut|get_all_|dmetrics|pre_ss|packrgb|get_field_diff")
-ORDER = {"Desentrelaçar": 10, "Blocos e artefatos": 20, "Ruído": 30, "Halos": 40, "Serrilhado": 45, "Escala": 50,
-         "Nitidez e desfoque": 60, "Cor": 70, "Faixas e grão": 80, "Quadros e legendas": 90}
+ORDER = {"Deinterlacing": 10, "Blocks and artefacts": 20, "Noise": 30, "Halos": 40, "Aliasing": 45, "Scaling": 50,
+         "Sharpening and blur": 60, "Colour": 70, "Banding and grain": 80, "Frames and subtitles": 90}
+
+
+# Names that say what the filter does, where the plugin's own name does not.
+TITLES = dict(line.split(": ", 1) for line in """
+QTGMC: QTGMC deinterlacer
+vsdeinterlace.deblend: Deblend
+vsdeinterlace.sivtc: Simple inverse telecine (SIVTC)
+vsdeinterlace.vdecimate: Drop duplicate frames (VDecimate)
+vsdeinterlace.vfm: Field matching (VFM)
+vsdeinterlace.vinverse: Remove residual combing (Vinverse)
+vsdeinterlace.weave: Weave fields
+vsdenoise.ccd: Chroma denoise (CCD)
+vsdenoise.deblock_qed: Deblock QED
+vsdenoise.mc_degrain: Motion-compensated denoise (MCDegrain)
+vsdenoise.mpeg2stinx: MPEG-2 chroma fix (mpeg2stinx)
+vsdenoise.wnnm: WNNM denoise
+vsdehalo.YAHR: Halo remover (YAHR)
+vsdehalo.hq_dering: HQ dering
+vsdeband.mdb_bilateral: Bilateral deband (mdb)
+vsdeband.pfdeband: Prefiltered deband
+vsdeband.placebo_deband: Deband (libplacebo)
+vsdehalo.fine_dehalo2: Fine dehalo 2
+vcm.DeJitter: Remove jitter
+vszip.ColorMap: Colour map
+std.Prewitt: Edge mask: Prewitt (std)
+std.Sobel: Edge mask: Sobel (std)
+resize.Bob: Bob deinterlacer
+resize2.Bob: Bob deinterlacer
+vsaa.pre_aa: Pre-antialiasing
+vsrgtools.awarpsharp: Warp sharpen (AWarpSharp)
+vsrgtools.sbr: SBR (soften without ringing)
+vsmasktools.adg_mask: Adaptive grain mask
+vsmasktools.limited_linemask: Limited line mask
+vsmasktools.retinex: Retinex (vs-jetpack)
+cdef.CDEF: AV1 directional enhancement (CDEF)
+sub.ImageFile: Burn image subtitles from a file
+sub.Subtitle: Write text over the video
+sub.TextFile: Burn text subtitles from a file
+remap.RemapFramesSimple: Remap frames (simple)
+remap.Remf: Remap frames (Remf)
+remap.Remfs: Remap frames (Remfs)
+vfrtocfr.VFRToCFR: Variable to constant frame rate
+focus2.TemporalSoften2: Temporal soften 2
+scd.Detect: Scene change detection (SCD)
+knlm.KNLMeansCL: Non-local means denoise (KNLMeansCL)
+knlmvk.KNLMeans: Non-local means denoise (KNLMeans)
+zsmooth.TTempSmooth: Temporal smooth (TTempSmooth)
+neo_smo.TTempSmooth: Temporal smooth (TTempSmooth)
+zsmooth.CCD: Chroma denoise (CCD)
+neo_smo.CCD: Chroma denoise (CCD)
+zsmooth.Cnr4: Chroma noise reduction (Cnr4)
+neo_smo.Cnr4: Chroma noise reduction (Cnr4)
+neo_smo.F3kdb: Deband (f3kdb)
+neo_smo.MiniDeen: MiniDeen denoise
+neo_minideen.MiniDeen: MiniDeen denoise
+neo_smo.Deen: Deen denoise
+deen.Deen: Deen denoise
+ftf.FixFades: Fix telecined fades
+vinverse.vinverse: Remove residual combing (Vinverse)
+vinverse.vinverse2: Remove residual combing (Vinverse 2)
+grain.Add: Add film grain (AddGrain)
+noise.Add: Add noise (vs-noise)
+adg.Mask: Adaptive grain mask
+bwdif.Bwdif: Bwdif deinterlacer
+cas.CAS: Contrast adaptive sharpen (CAS)
+dctf.DCTFilter: DCT frequency filter
+zsmooth.DCTFilter: DCT frequency filter
+neo_smo.DCTFilter: DCT frequency filter
+oxidctf.DCTFilter: DCT frequency filter
+eedi2.EEDI2: EEDI2 field interpolation
+eedi3m.EEDI3: EEDI3 field interpolation
+eedi3vk2.EEDI3: EEDI3 field interpolation
+vszip.EEDI3: EEDI3 field interpolation
+vszipcl.EEDI3: EEDI3 field interpolation
+vszipcu.EEDI3: EEDI3 field interpolation
+vsfeel.EEDI3: EEDI3 field interpolation
+vszip.EEDI3H: EEDI3 column interpolation
+vszipcl.EEDI3H: EEDI3 column interpolation
+vszipcu.EEDI3H: EEDI3 column interpolation
+vsfeel.EEDI3H: EEDI3 column interpolation
+vsfeel.EEDI3AA: EEDI3 antialiasing
+nnedi3vk.NNEDI3: NNEDI3 field interpolation
+vszipcu.NNEDI3: NNEDI3 field interpolation
+vsfeel.NNEDI3: NNEDI3 field interpolation
+sneedif.NNEDI3: NNEDI3 field interpolation
+znedi3.nnedi3: NNEDI3 field interpolation
+iscombed.IsCombed: Combed frame detection
+lghost.LGhost: Ghost reduction (LGhost)
+pp7.DeblockPP7: Deblock (PP7)
+sangnom.SangNom: SangNom antialiasing
+interlace.Interlace: Interlace progressive video
+tcanny.TCanny: Canny edge mask (TCanny)
+tcannyx.TCanny: Canny edge mask (TCanny)
+vszip.CLAHE: Adaptive contrast (CLAHE)
+vszip.Checkmate: Dot crawl remover (Checkmate)
+vszip.CombMaskMT: Comb mask (MT)
+vszip.MosquitoNR: Mosquito noise reduction
+vszip.NLMeans: Non-local means denoise (NLMeans)
+vszipcl.NLMeans: Non-local means denoise (NLMeans)
+vszipcu.NLMeans: Non-local means denoise (NLMeans)
+vsfeel.NLMeans: Non-local means denoise (NLMeans)
+nlm_ispc.NLMeans: Non-local means denoise (NLMeans)
+vszip.WNNM: WNNM denoise
+vsfeel.WNNM: WNNM denoise
+vszip.BM3D: BM3D denoise
+vszipcu.BM3D: BM3D denoise
+bm3dvk.BM3D: BM3D denoise
+bm3dvk2.BM3D: BM3D denoise
+vsfeel.BM3D: BM3D denoise
+vszipcu.BM3Dv2: BM3D v2 denoise
+bm3dvk.BM3Dv2: BM3D v2 denoise
+vsfeel.BM3Dv2: BM3D v2 denoise
+bm3d.Basic: BM3D basic estimate
+bm3d.VBasic: V-BM3D basic estimate
+bm3d.RGB2OPP: RGB to opponent colours (BM3D)
+vszipcu.DFTTest: DFTTest denoise
+vsfeel.DFTTest: DFTTest denoise
+dfttest2_cpu.DFTTest: DFTTest denoise
+neo_fft.DFTTest: DFTTest denoise
+neo_fft.FFT3D: FFT3D denoise
+vszipcu.FGrain: Film grain (FGrain)
+vszipcl.GaussBlur: Gaussian blur
+vszipcu.GaussBlur: Gaussian blur
+vsfeel.GaussBlur: Gaussian blur
+vsfeel.Box: Box blur
+warp.ABlur: Warp blur mask (ABlur)
+warp.ASobel: Warp edge mask (ASobel)
+warp.AWarpSharp2: Warp sharpen (AWarpSharp2)
+awarpsharpmt.aBlur: Warp blur mask (aBlur)
+awarpsharpmt.aSobel: Warp edge mask (aSobel)
+awarpsharpmt.aWarpSharp: Warp sharpen (aWarpSharp)
+awarpsharpmt.aWarpSharp2: Warp sharpen (aWarpSharp2)
+bifrost.Bifrost: Rainbow remover (Bifrost)
+bifrost.BlockDiff: Block difference (Bifrost)
+decross.DeCross: Rainbow remover (DeCross)
+dedot.Dedot: Dot crawl and rainbow remover (Dedot)
+dotkill.DotKillS: Dot crawl remover, spatial (DotKillS)
+dotkill.DotKillT: Dot crawl remover, temporal (DotKillT)
+dotkill.DotKillZ: Dot crawl remover, static (DotKillZ)
+smoothuv.SmoothUV: Rainbow remover (SmoothUV)
+frfun7.Frfun7: Frfun7 denoise
+hqdn3d.Hqdn3d: HQDN3D denoise
+srmdnv.SRMD: AI upscale (SRMD)
+rcnv.RealCUGAN: AI upscale (RealCUGAN)
+rsnv.RealSR: AI upscale (RealSR)
+anime4kcpp.ACUpscale: AI upscale for anime (Anime4K)
+neo_vd.VagueDenoiser: Wavelet denoise (VagueDenoiser)
+scxvid.Scxvid: Scene change detection (Xvid)
+tivtc.TDecimate: Drop duplicate frames (TDecimate)
+tivtc.TFM: Field matching (TFM)
+vivtc.VDecimate: Drop duplicate frames (VDecimate)
+vivtc.VFM: Field matching (VFM)
+zit.IT: Inverse telecine (IT)
+assrender.FrameProp: Render subtitles from frame data (AssRender)
+assrender.Subtitle: Write text over the video (AssRender)
+assrender.TextSub: Burn ASS or SRT file (AssRender)
+svp2.SmoothFps_NVOF: Frame interpolation, NVIDIA optical flow (SVP)
+descratch.DeScratch: Remove film scratches (DeScratch)
+grwrld.grayworld: White balance (Gray world)
+retinex.MSRCP: Retinex, chromaticity preserved (MSRCP)
+retinex.MSRCR: Retinex, colour restoration (MSRCR)
+std.AssumeFPS: Assume frame rate
+std.CropAbs: Crop to size
+std.CropRel: Crop by borders
+std.Expr: Pixel expression
+std.PEMVerifier: Pixel range check
+std.Turn180: Rotate 180°
+std.Turn270: Rotate 270°
+std.Turn90: Rotate 90°
+text.FrameNum: Show frame number
+text.FrameProps: Show frame properties
+text.Text: Show text
+placebo.Shader: GLSL shader
+dpid.Dpid: Detail-preserving downscale (Dpid)
+timecube.Cube: 3D LUT (timecube)
+fmtc.bitdepth: Bit depth conversion
+fmtc.histluma: Luma histogram stretch
+fmtc.matrix: Colour matrix conversion
+fmtc.matrix2020cl: BT.2020 constant luminance conversion
+fmtc.nativetostack16: Native to stacked 16 bits
+fmtc.stack16tonative: Stacked to native 16 bits
+fmtc.primaries: Colour primaries conversion
+fmtc.transfer: Transfer curve conversion
+vcm.Amp: Amplify detail
+vcm.DeBarrel: Correct barrel distortion
+vcm.F1QClean: Row frequency cleaner
+vcm.F1QLimit: Row frequency limiter
+vcm.F1Quiver: Row frequency filter
+vcm.F2QBlur: 2D frequency blur
+vcm.F2QLimit: 2D frequency limiter
+vcm.F2QSharp: 2D frequency sharpen
+vcm.F2Quiver: 2D frequency filter
+vcm.Fisheye: Fisheye correction
+vcm.GBlur: Gaussian blur
+vcm.MBlur: Motion blur
+vcm.Hist: Histogram adjustment
+vcm.Neural: Neural network filter
+vcm.SaltPepper: Salt and pepper noise remover
+autolevels.AutoGamma: Automatic gamma
+autolevels.AutoLevels: Automatic levels
+defreq.DeFreq: Remove a frequency pattern (DeFreq)
+despot.DeSpot: Remove dust and spots (DeSpot)
+exblend.AnimDeblend: Deblend animation
+exblend.ExBlend: Replace blended frames (ExBlend)
+exblend.Scan: Find blended frames (ExBlend)
+bore.MultiPlane: Fix dirty borders, all planes
+bore.SinglePlane: Fix dirty borders, one plane
+bore.SinglePlaneDebug: Fix dirty borders, one plane (debug)
+bore.SinglePlaneLimited: Fix dirty borders, one plane (limited)
+bore.SinglePlaneWeighted: Fix dirty borders, one plane (weighted)
+edgefixer.Continuity: Fix dirty borders (EdgeFixer)
+""".strip().splitlines())
+
+
+def title(key):
+    """A readable name: from the list above, or the function's own name in words, as "box_blur" or "RemoveGrain"."""
+    space, _, name = key.rpartition(".")
+    words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name.replace("_", " ")).split()
+    # Abbreviations stay as they are.
+    words = [w if len(w) == 1 or w[1:] != w[1:].lower() else w.lower() for w in words]
+    text = TITLES.get(key) or " ".join(words)
+    text = text[0].upper() + text[1:]
+    if space == "edgemasks":
+        return f"Edge mask: {name}"
+    if space in ("resize", "resize2"):
+        return TITLES.get(key) or f"Resize: {name}"
+    if space == "descale":
+        # This plugin has both ways: Debicubic undoes Bicubic.
+        return f"Descale: {name[2:].capitalize()}" if name.startswith("De") else f"Upscale: {name}"
+    return text
+
+
+def name_filters(filters):
+    """Gives each a title of its own. Where several plugins do the same, the plugin's name tells them apart."""
+    count = Counter(title(f["key"]).lower() for f in filters)
+    for f in filters:
+        f["title"] = title(f["key"])
+        if count[f["title"].lower()] > 1:
+            f["title"] += f" · {f['key'].partition('.')[0]}"
 
 
 def doc_args(doc):
@@ -97,12 +338,12 @@ def describe():
     from vsdeinterlace import QTempGaussMC
     stages = "prefilter analyze denoise basic source_match lossless sharpen back_blend sharpen_limit final motion_blur"
     params = [
-        {"name": "fps", "tip": "normal: mesma taxa de quadros. double: um quadro por campo (60i vira 60p).", "default": "normal", "type": "enum", "values": ["normal", "double"], "required": False},
-        {"name": "speed", "tip": "fast: busca de movimento e interpolação mais leves. quality: os valores dos autores do filtro, mais lento. O que for mudado abaixo vale sobre os dois.", "default": "fast", "type": "enum", "values": ["fast", "quality"], "required": False},
+        {"name": "fps", "tip": "normal: same frame rate. double: one frame per field (60i becomes 60p).", "default": "normal", "type": "enum", "values": ["normal", "double"], "required": False},
+        {"name": "speed", "tip": "fast: lighter motion search and interpolation. quality: the values of the filter's authors, slower. Anything changed below overrides both.", "default": "fast", "type": "enum", "values": ["fast", "quality"], "required": False},
     ]
     for s in stages.split():
         params += python_params(getattr(QTempGaussMC, s), s + "__")
-    out.append({"key": "QTGMC", "tab": "Desentrelaçar", "tip": inspect.cleandoc(QTempGaussMC.__doc__ or ""), "params": params})
+    out.append({"key": "QTGMC", "tab": "Deinterlacing", "tip": inspect.cleandoc(QTempGaussMC.__doc__ or ""), "params": params})
     for module, tab in SETS.items():
         m = __import__(module)
         for name in sorted(getattr(m, "__all__", None) or dir(m)):
@@ -125,13 +366,16 @@ def describe():
             nodes = [a for a in args if a[1].startswith("vnode") and "opt" not in a]
             if SKIP_NAME.search(f.name) or len(nodes) != 1 or args[0] is not nodes[0] or not f.return_signature.startswith("clip:vnode"):
                 continue
-            params = [{"name": a[0], "tip": f"Tipo: {a[1]}" + ("" if "opt" in a else " (obrigatório)"), "default": "", "type": "text", "values": [], "required": "opt" not in a}
+            params = [{"name": a[0], "tip": f"Type: {a[1]}" + ("" if "opt" in a else " (required)"), "default": "", "type": "text", "values": [], "required": "opt" not in a}
                       for a in args[1:] if a[1].rstrip("[]") in ("int", "float", "data")]
             if any(a[1].rstrip("[]") not in ("int", "float", "data") and "opt" not in a for a in args[1:]):
                 continue
-            out.append({"key": f"{plugin.namespace}.{f.name}", "tab": SPACE.get(plugin.namespace, "Outros"), "tip": f"{plugin.name}\n{f.signature}", "params": params})
+            out.append({"key": f"{plugin.namespace}.{f.name}", "tab": SPACE.get(plugin.namespace, "Others"), "tip": f"{plugin.name}\n{f.signature}", "params": params})
     for f in out:
         f["order"] = ORDER.get(f["tab"], 65)
+    name_filters(out)
+    # QTGMC stays first.
+    out[1:] = sorted(out[1:], key=lambda f: f["title"].lower())
     return out
 
 
@@ -331,7 +575,7 @@ def apply(clip, key, args, only="", merge=100, region="", gpu=False):
         done = convert(done, f.id)
     same = (done.width, done.height, done.num_frames) == (clip.width, clip.height, clip.num_frames)
     if (region or merge < 100 or only) and not same:
-        raise RuntimeError(f"{key}: região, mesclagem e trecho só servem para filtros que mantêm tamanho e número de quadros")
+        raise RuntimeError(f"{key}: region, merge and range only work with filters that keep the frame size and the number of frames")
     if merge < 100:
         done = core.std.Merge(clip, done, merge / 100)
     if region:
@@ -361,13 +605,30 @@ def main():
     if mode == "info":
         print(json.dumps({"frames": out.num_frames, "width": out.width, "height": out.height, "fps": [out.fps.numerator, out.fps.denominator], "format": out.format.name}))
         return
-    source, n = vs.get_output(1).clip, int(sys.argv[3])
-    for which, clip, at in (("before", source, n), ("after", out, n * out.num_frames // source.num_frames)):
-        f = convert(clip[min(at, clip.num_frames - 1)], vs.RGB24).get_frame(0)
-        import numpy
-        pixels = numpy.dstack([numpy.asarray(f[p]) for p in range(3)])
-        with open(f"{sys.argv[4]}/{which}.ppm", "wb") as o:
-            o.write(b"P6 %d %d 255\n" % (f.width, f.height) + pixels.tobytes())
+    serve([vs.get_output(1).clip, out])
+
+
+def serve(clips):
+    """Answers each frame number on stdin with the original and the result: "width height width height", then the RGB bytes of both."""
+    import numpy
+
+    # Plugins may print; that must not end up among the pictures.
+    answer = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
+    total = clips[0].num_frames
+    clips = [convert(c, vs.RGB24) for c in clips]
+    ahead, last = {}, None
+    for line in sys.stdin:
+        n = min(int(line), total - 1)
+        # Played in order: the next ones are made meanwhile.
+        wanted = range(n, min(n + (8 if last == n - 1 else 1), total))
+        ahead = {i: ahead.get(i) or [c.get_frame_async(min(i * c.num_frames // total, c.num_frames - 1)) for c in clips] for i in wanted}
+        frames = [f.result() for f in ahead.pop(n)]
+        answer.write(b"%d %d %d %d\n" % tuple(v for f in frames for v in (f.width, f.height)))
+        for f in frames:
+            answer.write(numpy.dstack([numpy.asarray(f[p]) for p in range(3)]).tobytes())
+        answer.flush()
+        last = n
 
 
 if __name__ == "__main__":

@@ -1,0 +1,313 @@
+//! The preview: original against result, played or searched frame by frame, in the side panel or a window of its own.
+use crate::ACCENT;
+use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Pos2, Rect, RichText, Sense, TextureHandle, Ui, Vec2, pos2, vec2};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Original,
+    Split,
+    Side,
+    Processed,
+}
+
+pub struct Preview {
+    pub detached: bool,
+    frames: u32,
+    fps: f64,
+    frame: u32,
+    pictures: Option<(TextureHandle, TextureHandle)>,
+    /// The frame is wanted but was not asked for yet.
+    wanted: bool,
+    /// Asked for and not here yet. Never two at once: while dragging, only the newest place counts.
+    waiting: Option<Instant>,
+    pub playing: bool,
+    /// When the next frame is to be shown.
+    due: Instant,
+    mode: Mode,
+    /// The split line, as a part of the width.
+    split: f32,
+    moving_split: bool,
+    view: View,
+}
+
+/// Zoom 1 fits the picture into its place; `pan` is how far its centre is from the centre of that place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct View {
+    zoom: f32,
+    pan: Vec2,
+}
+
+const FIT: View = View { zoom: 1.0, pan: Vec2::ZERO };
+
+impl View {
+    /// What is under `at` (from the centre of the place) stays there.
+    fn zoom_at(&mut self, at: Vec2, factor: f32) {
+        let zoom = (self.zoom * factor).clamp(0.1, 64.0);
+        self.pan = at - (at - self.pan) * (zoom / self.zoom);
+        self.zoom = zoom;
+    }
+
+    fn rect(&self, place: Rect, picture: Vec2) -> Rect {
+        let fit = (place.width() / picture.x).min(place.height() / picture.y);
+        Rect::from_center_size(place.center() + self.pan, picture * fit * self.zoom)
+    }
+}
+
+impl Preview {
+    pub fn new() -> Self {
+        Preview {
+            detached: false,
+            frames: 0,
+            fps: 0.0,
+            frame: 0,
+            pictures: None,
+            wanted: false,
+            waiting: None,
+            playing: false,
+            due: Instant::now(),
+            mode: Mode::Split,
+            split: 0.5,
+            moving_split: false,
+            view: FIT,
+        }
+    }
+
+    /// Another file.
+    pub fn open(&mut self, frames: u32, fps: f64) {
+        *self = Preview { detached: self.detached, mode: self.mode, split: self.split, frames, fps, frame: frames / 2, ..Self::new() };
+    }
+
+    pub fn received(&mut self, ctx: &egui::Context, before: ColorImage, after: ColorImage) {
+        self.waiting = None;
+        let load = |n: &str, i| ctx.load_texture(n, i, egui::TextureOptions::LINEAR);
+        self.pictures = Some((load("before", before), load("after", after)));
+    }
+
+    pub fn failed(&mut self) {
+        (self.waiting, self.playing, self.wanted) = (None, false, false);
+    }
+
+    /// The frame to ask the engine for now, and whether it is one of many.
+    pub fn request(&mut self, ctx: &egui::Context) -> Option<(u32, bool)> {
+        if self.playing && self.waiting.is_none() && !self.wanted {
+            let now = Instant::now();
+            if now < self.due {
+                ctx.request_repaint_after(self.due - now);
+            } else if self.frame + 1 >= self.frames {
+                self.playing = false;
+            } else {
+                let step = Duration::from_secs_f64(1.0 / if self.fps > 0.0 { self.fps } else { 25.0 });
+                // Too slow for real time: every frame is shown, and the lost time is not made up for.
+                self.due = (self.due + step).max(now);
+                self.frame += 1;
+                self.wanted = true;
+            }
+        }
+        if !self.wanted || self.waiting.is_some() {
+            return None;
+        }
+        self.wanted = false;
+        self.waiting = Some(Instant::now());
+        Some((self.frame, self.playing))
+    }
+
+    fn go(&mut self, frame: i64) {
+        self.frame = frame.clamp(0, self.frames.saturating_sub(1) as i64) as u32;
+        self.wanted = true;
+    }
+
+    fn time(&self, frame: u32) -> String {
+        let s = if self.fps > 0.0 { frame as f64 / self.fps } else { 0.0 };
+        format!("{}:{:02}:{:05.2}", s as u32 / 3600, s as u32 / 60 % 60, s % 60.0)
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for (mode, text) in [(Mode::Original, "Original"), (Mode::Split, "Split"), (Mode::Side, "Side by side"), (Mode::Processed, "Processed")] {
+                ui.selectable_value(&mut self.mode, mode, text);
+            }
+            let (text, tip) = if self.detached { ("Attach", "Puts the preview back into the main window.") } else { ("Detach", "Opens the preview with its controls in a window of its own.") };
+            if ui.button(text).on_hover_text(tip).clicked() {
+                self.detached = !self.detached;
+            }
+        });
+        egui::Panel::bottom("player").show_separator_line(false).show(ui, |ui| ui.add_enabled_ui(self.frames > 0, |ui| self.controls(ui)));
+        self.picture(ui);
+    }
+
+    fn controls(&mut self, ui: &mut Ui) {
+        let mut frame = self.frame;
+        let last = self.frames.saturating_sub(1);
+        ui.spacing_mut().slider_width = ui.available_width() - 8.0;
+        if ui.add(egui::Slider::new(&mut frame, 0..=last).show_value(false)).changed() {
+            self.go(frame as i64);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let ten = (self.fps * 10.0).round() as i64;
+            let play = if self.playing { ("Pause", 0, "Stops on this frame") } else { ("Play", 0, "Plays from here, without sound") };
+            for (text, step, tip) in [("-10 s", -ten, "Back 10 seconds"), ("<", -1, "Previous frame"), play, (">", 1, "Next frame"), ("+10 s", ten, "Forward 10 seconds")] {
+                if ui.button(text).on_hover_text(tip).clicked() {
+                    if step != 0 {
+                        self.go(self.frame as i64 + step);
+                    } else {
+                        self.playing = !self.playing;
+                        self.due = Instant::now();
+                    }
+                }
+            }
+            ui.add_space(4.0);
+            let mut frame = self.frame;
+            if ui.add(egui::DragValue::new(&mut frame).range(0..=last).prefix("frame ")).changed() {
+                self.go(frame as i64);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Update").on_hover_text("Renders this frame again with the current settings.").clicked() {
+                self.wanted = true;
+            }
+            if ui.button("Fit").on_hover_text("Shows the whole picture. Zoom with the mouse wheel, move by dragging.").clicked() {
+                self.view = FIT;
+            }
+            ui.label(RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).small().weak());
+            ui.label(format!("{} / {}", self.time(self.frame), self.time(last)));
+        });
+    }
+
+    fn picture(&mut self, ui: &mut Ui) {
+        let (area, r) = ui.allocate_exact_size(ui.available_size().max(vec2(60.0, 60.0)), Sense::click_and_drag());
+        let p = ui.painter_at(area);
+        p.rect_filled(area, 4.0, Color32::from_gray(14));
+        let half = vec2(area.width() / 2.0 - 1.0, area.height());
+        let places = [Rect::from_min_size(area.min, half), Rect::from_min_size(pos2(area.max.x - half.x, area.min.y), half)];
+        let line = area.left() + area.width() * self.split;
+
+        if let Some(at) = r.hover_pos() {
+            let factor = ui.input(|i| i.zoom_delta() * (i.smooth_scroll_delta.y / 200.0).exp());
+            if factor != 1.0 {
+                let place = if self.mode != Mode::Side { area } else { places[(at.x > area.center().x) as usize] };
+                self.view.zoom_at(at - place.center(), factor);
+            }
+        }
+        if r.drag_started() {
+            let from = ui.input(|i| i.pointer.press_origin());
+            self.moving_split = self.mode == Mode::Split && from.is_some_and(|f| (f.x - line).abs() < 18.0);
+        }
+        if r.dragged() {
+            if self.moving_split {
+                self.split = (self.split + r.drag_delta().x / area.width()).clamp(0.0, 1.0);
+            } else {
+                self.view.pan += r.drag_delta();
+            }
+        }
+        if r.double_clicked() {
+            self.view = FIT;
+        }
+
+        let chip = |right: bool, at: Pos2, text: &str| {
+            let align = if right { Align2::RIGHT_TOP } else { Align2::LEFT_TOP };
+            let text = p.layout_no_wrap(text.into(), FontId::proportional(12.0), Color32::WHITE);
+            let rect = align.anchor_size(at + vec2(if right { -8.0 } else { 8.0 }, 8.0), text.size() + vec2(12.0, 6.0));
+            p.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
+            p.galley(rect.min + vec2(6.0, 3.0), text, Color32::WHITE);
+        };
+        if let Some((before, after)) = &self.pictures {
+            let draw = |t: &TextureHandle, clip: Rect, rect: Rect| {
+                let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                p.with_clip_rect(clip.intersect(area)).image(t.id(), rect, all, Color32::WHITE);
+            };
+            let of = |t: &TextureHandle, place: Rect| self.view.rect(place, t.resolution_vec2());
+            match self.mode {
+                Mode::Original => draw(before, area, of(before, area)),
+                Mode::Processed => draw(after, area, of(after, area)),
+                Mode::Side => {
+                    draw(before, places[0], of(before, places[0]));
+                    draw(after, places[1], of(after, places[1]));
+                }
+                Mode::Split => {
+                    // Both in the same place, also when the result has another size.
+                    let rect = of(after, area);
+                    draw(before, area.with_max_x(line), rect);
+                    draw(after, area.with_min_x(line), rect);
+                }
+            }
+        } else {
+            let text = if self.frames == 0 { "Open a video or drop a file on the window." } else { "No preview yet.\nPress play, move the timeline or press Update." };
+            p.text(area.center() + vec2(0.0, 40.0), Align2::CENTER_CENTER, text, FontId::proportional(13.0), Color32::from_gray(140));
+        }
+        if self.mode != Mode::Processed {
+            chip(false, area.min, "Original");
+        }
+        match self.mode {
+            Mode::Processed => chip(false, area.min, "Processed"),
+            Mode::Split => chip(true, area.right_top(), "Processed"),
+            Mode::Side => chip(false, places[1].min, "Processed"),
+            Mode::Original => {}
+        }
+        if self.mode == Mode::Split {
+            let knob = pos2(line, area.center().y);
+            p.line_segment([pos2(line, area.top()), pos2(line, area.bottom())], (2.0, Color32::WHITE));
+            p.circle_filled(knob, 15.0, Color32::WHITE);
+            for y in [-2.5, 2.5] {
+                p.line_segment([knob + vec2(-5.0, y), knob + vec2(5.0, y)], (1.5, Color32::from_gray(70)));
+            }
+            if r.hover_pos().is_some_and(|h| (h.x - line).abs() < 18.0) {
+                ui.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+        }
+        if let Some(since) = self.waiting {
+            // Not for every frame that is played.
+            let shown = Duration::from_millis(400);
+            if since.elapsed() < shown {
+                ui.ctx().request_repaint_after(shown - since.elapsed());
+            } else {
+                let text = p.layout_no_wrap("Processing…".into(), FontId::proportional(12.0), Color32::WHITE);
+                let rect = Align2::RIGHT_BOTTOM.anchor_size(area.max - vec2(8.0, 8.0), text.size() + vec2(34.0, 10.0));
+                p.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
+                p.galley(rect.min + vec2(28.0, 5.0), text, Color32::WHITE);
+                egui::Spinner::new().color(ACCENT).paint_at(ui, Rect::from_center_size(rect.left_center() + vec2(15.0, 0.0), vec2(14.0, 14.0)));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_keeps_the_place_under_the_pointer() {
+        let place = Rect::from_min_size(pos2(10.0, 20.0), vec2(400.0, 300.0));
+        let at = pos2(90.0, 200.0);
+        let mut v = View { zoom: 1.5, pan: vec2(30.0, -12.0) };
+        let part = |v: &View| (at - v.rect(place, vec2(720.0, 480.0)).min) / v.rect(place, vec2(720.0, 480.0)).size();
+        let before = part(&v);
+        v.zoom_at(at - place.center(), 3.0);
+        assert!((part(&v) - before).length() < 1e-4 && v.zoom == 4.5);
+    }
+
+    #[test]
+    fn asks_for_one_frame_at_a_time() {
+        let ctx = egui::Context::default();
+        let picture = || ColorImage::filled([2, 2], Color32::RED);
+        let mut p = Preview::new();
+        p.open(12, 25.0);
+        assert_eq!(p.request(&ctx), None);
+        p.go(3);
+        assert_eq!(p.request(&ctx), Some((3, false)));
+        // Dragged on while the engine works: only the last place is asked for.
+        p.go(5);
+        p.go(10);
+        assert_eq!(p.request(&ctx), None);
+        p.received(&ctx, picture(), picture());
+        assert_eq!(p.request(&ctx), Some((10, false)));
+        p.received(&ctx, picture(), picture());
+        p.playing = true;
+        assert_eq!(p.request(&ctx), Some((11, true)));
+        p.received(&ctx, picture(), picture());
+        p.due = Instant::now();
+        assert_eq!((p.request(&ctx), p.playing), (None, false));
+    }
+}

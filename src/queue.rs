@@ -185,7 +185,7 @@ fn run(dir: &Path) -> Res<()> {
                 status.success()
             }
             Err(e) => {
-                ended = format!("a etapa não começou: {e}");
+                ended = format!("the step did not start: {e}");
                 false
             }
         };
@@ -194,20 +194,20 @@ fn run(dir: &Path) -> Res<()> {
         if states.last() == Some(&"CRASHED") {
             let log = read(dir, "log");
             let mut cause = problems::cause(&log);
-            if cause.is_empty() || ended.contains("sinal") {
+            if cause.is_empty() || ended.contains("signal") {
                 cause = format!("{ended}\n{cause}").trim().into();
             }
             let script: String = read(dir, "script.vpy").lines().enumerate().map(|(i, l)| format!("{:>4}  {l}\n", i + 1)).collect();
             let lines: Vec<&str> = log.lines().collect();
             let detail = format!(
-                "SAÍDA\n{}\n\nETAPA \"{}\"\nComo terminou: {ended}\n\nCOMANDO\n{}\n\nREGISTRO COMPLETO\n{}\n\nSCRIPT DO VAPOURSYNTH\n{}",
+                "OUTPUT\n{}\n\nSTEP \"{}\"\nHow it ended: {ended}\n\nCOMMAND\n{}\n\nFULL LOG\n{}\n\nVAPOURSYNTH SCRIPT\n{}",
                 text(&job["output"]),
                 text(&step["kind"]),
                 text(&step["command"]),
                 lines[lines.len().saturating_sub(2000)..].join("\n"),
-                if script.is_empty() { "(não usado)" } else { &script },
+                if script.is_empty() { "(not used)" } else { &script },
             );
-            problems::save("Conversão", &format!("{cause}\n\n{detail}"));
+            problems::save("Conversion", &format!("{cause}\n\n{detail}"));
             fs::write(dir.join("causa"), cause).map_err(err)?;
         }
         save(&states).map_err(err)?;
@@ -243,7 +243,7 @@ pub fn watch(out: Out) {
             if r.state == "CRASHED" && before.iter().any(|o| o.id == r.id && o.state != r.state) {
                 let log = read(&dir, "log");
                 out.send(Msg::Log(log.lines().filter(|l| !l.trim().is_empty()).map(Into::into).collect()));
-                out.send(Msg::Notice { error: true, text: format!("A conversão falhou: {}", read(&dir, "causa")) });
+                out.send(Msg::Notice { error: true, text: format!("The conversion failed: {}", read(&dir, "causa")) });
             }
         }
         before = now;

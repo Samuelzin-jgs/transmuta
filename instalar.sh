@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs or updates Transmuta for this user, with VapourSynth and all plugins.
-# Works inside the release package (everything is in it) and in a clone of the repository (builds, downloads the plugins).
+# Works inside the package of pacote.sh (everything is in it) and in a clone of the repository (builds; keeps the plugins installed before).
 set -euo pipefail
 cd "$(dirname "$0")"
 data=~/.local/share/transmuta
@@ -10,13 +10,8 @@ if [ ! -f "$program" ]; then
     program=target/release/transmuta
 fi
 if [ ! -d "$runtime" ] && [ ! -d "$data/runtime" ]; then
-    echo "Baixando VapourSynth e plugins…"
-    tmp=$(mktemp -d -p ~/.cache)
-    trap 'rm -rf "$tmp"' EXIT
-    # gh because the repository is private.
-    gh release download --repo Samuelzin-jgs/transmuta --pattern '*.tar.zst' --dir "$tmp"
-    tar -xf "$tmp"/*.tar.zst -C "$tmp" --strip-components 1
-    runtime=$tmp/runtime
+    echo "Faltam o VapourSynth e os plugins: eles vêm no pacote feito por pacote.sh. Extraia o pacote e rode o instalar.sh dele uma vez."
+    exit 1
 fi
 if [ -d "$runtime" ]; then
     ! pgrep -f "$data/runtime/" > /dev/null || { echo "Há uma conversão em andamento. Espere terminar e rode de novo."; exit 1; }

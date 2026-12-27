@@ -12,9 +12,9 @@ KNOWN = {
     "cdef": ("Akatsumekusa", "Akatmks/vapoursynth-cdef", ""),
     "markdown-it-py": ("Chris Sewell", "executablebooks/markdown-it-py", ""),
     "mdurl": ("Taneli Hukkinen", "executablebooks/mdurl", ""),
-    "assrender": ("pinterf, vadosnaprimer", "pinterf/assrender", "não declarada"),
+    "assrender": ("pinterf, vadosnaprimer", "pinterf/assrender", "not declared"),
     "autolevels": ("Selur, frustum, Theodor Anschütz", "Selur/AutoLevels", ""),
-    "awarpsharp2": ("dubhater, SEt, Selur (esta versão)", "Selur/vapoursynth-awarpsharp2", "GPL"),
+    "awarpsharp2": ("dubhater, SEt, Selur (this version)", "Selur/vapoursynth-awarpsharp2", "GPL"),
     "awarpsharpmt": ("Selur, jpsdr", "Selur/aWarpSharpMT", ""),
     "cranexpr": ("sgt0", "sgt0/cranexpr", ""),
     "deblockpp7": ("HolyWu", H + "DeblockPP7", "GPL-3.0"),
@@ -24,23 +24,23 @@ KNOWN = {
     "despot": ("Selur, vapoursynth/despot", "Selur/despot", ""),
     "dpid": ("WolframRhodium, Nicolas Weber, Sandra C. Amend", "WolframRhodium/VapourSynth-dpid", "BSD-3-Clause"),
     "dust": ("Selur, schpuppa-art, Steady", "Selur/Dust", ""),
-    "eedi2": ("HolyWu, Selur (esta versão)", "Selur/VapourSynth-EEDI2", "GPL-2.0"),
+    "eedi2": ("HolyWu, Selur (this version)", "Selur/VapourSynth-EEDI2", "GPL-2.0"),
     "exblend": ("Selur, StainlessS", "Selur/ExBlend", ""),
-    "frfun7": ("dubhater, Selur (esta versão)", "Selur/vapoursynth-frfun7", "GPL"),
+    "frfun7": ("dubhater, Selur (this version)", "Selur/vapoursynth-frfun7", "GPL"),
     "ftf": ("IFeelBloated", "IFeelBloated/Fix-Telecined-Fades", "GPL-3.0"),
-    "hqdn3d": ("Hinterwaeldlers, Selur (esta versão)", "Selur/vapoursynth-hqdn3d", "GPL"),
+    "hqdn3d": ("Hinterwaeldlers, Selur (this version)", "Selur/vapoursynth-hqdn3d", "GPL"),
     "hysteresis": ("sgt0", "sgt0/vapoursynth-hysteresis", ""),
     "lghost": ("HolyWu", H + "LGhost", "GPL-3.0"),
     "neo-minideen": ("dubhater, HomeOfAviSynthPlusEvolution", "HomeOfAviSynthPlusEvolution/MiniDeen", ""),
     "neo-vague-denoiser": ("HomeOfAviSynthPlusEvolution", "HomeOfAviSynthPlusEvolution/neo_Vague_Denoiser", "GPL-2.0"),
     "oxidctf": ("sgt0", "sgt0/oxidctf", ""),
-    "realcugan-ncnn-vulkan": ("Kiyamou, nihui, bilibili, Selur (esta versão)", "Selur/VapourSynth-RealCUGAN-ncnn-Vulkan", ""),
-    "realsr-ncnn-vulkan": ("Kiyamou, nihui, Selur (esta versão)", "Selur/VapourSynth-RealSR-ncnn-Vulkan", ""),
-    "reduceflicker": ("chikuzen, Selur (esta versão)", "Selur/ReduceFlicker", "LGPL"),
-    "remapframes": ("Irrational Encoding Wizardry, Selur (esta versão)", "Selur/Vapoursynth-RemapFrames", ""),
+    "realcugan-ncnn-vulkan": ("Kiyamou, nihui, bilibili, Selur (this version)", "Selur/VapourSynth-RealCUGAN-ncnn-Vulkan", ""),
+    "realsr-ncnn-vulkan": ("Kiyamou, nihui, Selur (this version)", "Selur/VapourSynth-RealSR-ncnn-Vulkan", ""),
+    "reduceflicker": ("chikuzen, Selur (this version)", "Selur/ReduceFlicker", "LGPL"),
+    "remapframes": ("Irrational Encoding Wizardry, Selur (this version)", "Selur/Vapoursynth-RemapFrames", ""),
     "smoothuv": ("dubhater", "dubhatervapoursynth/vapoursynth-smoothuv", "GPL"),
-    "srmd-ncnn-vulkan": ("Kiyamou, nihui, Selur (esta versão)", "Selur/VapourSynth-SRMD-ncnn-Vulkan", ""),
-    "vcm": ("vcmohan, Selur (esta versão)", "Selur/vcm", "GPL"),
+    "srmd-ncnn-vulkan": ("Kiyamou, nihui, Selur (this version)", "Selur/VapourSynth-SRMD-ncnn-Vulkan", ""),
+    "vcm": ("vcmohan, Selur (this version)", "Selur/vcm", "GPL"),
     "vfrtocfr": ("Irrational Encoding Wizardry", "Irrational-Encoding-Wizardry/Vapoursynth-VFRToCFR", ""),
     "vsnoise": ("wwww-wwww", "wwww-wwww/vs-noise", "GPL-3.0"),
     "zsmooth": ("adworacz", "adworacz/zsmooth", ""),
@@ -79,7 +79,7 @@ def package(folder):
         author += f", {owner}"
     listed = [c.split("::")[-1].strip() for c in m.get_all("Classifier", []) if c.startswith("License")]
     licence = licence or m["License-Expression"] or (m["License"] or "").split("\n")[0] or ", ".join(listed) or "?"
-    return name, m["Version"], author, licence.replace("LicenseRef-NVIDIA-Proprietary", "NVIDIA (redistribuível)"), link
+    return name, m["Version"], author, licence.replace("LicenseRef-NVIDIA-Proprietary", "NVIDIA (redistributable)"), link
 
 
 def main():
@@ -94,22 +94,22 @@ def main():
             rows.append((name, "", author, licence, f"https://github.com/{repo}"))
     missing = [r[0] for r in rows if not (r[2] and r[3] and r[4]) or "?" in r[3]]
     if missing:
-        sys.exit(f"Sem crédito completo: {missing}")
-    print("""# Créditos
+        sys.exit(f"Credit incomplete: {missing}")
+    print("""# Credits
 
-O Transmuta é uma janela e um motor sobre o trabalho destas pessoas. Obrigado a todas.
+Transmuta is a window and an engine on top of the work of these people. Thank you all.
 
-- **Hybrid**, de Selur: a organização da janela vem dele, assim como o conjunto de plugins, que ele reuniu e compilou.
-- **FFmpeg**: lê, codifica e grava os vídeos. Não vem no pacote, é o do seu sistema. https://ffmpeg.org
+- **Hybrid**, by Selur: the layout of the window comes from it, and so does the set of plugins, which he collected and built.
+- **FFmpeg**: reads, encodes and writes the videos. Not in the package, it is the one of your system. https://ffmpeg.org
 - **Python** (PSF-2.0): https://python.org
-- **egui**, de Emil Ernerfeldt, e as outras bibliotecas Rust listadas em `Cargo.toml`.
+- **egui**, by Emil Ernerfeldt, and the other Rust libraries listed in `Cargo.toml`.
 
-## Plugins e bibliotecas do pacote
+## Plugins and libraries in the package
 
-Os textos das licenças que vieram com cada um estão em `runtime/lib/python3.14/site-packages/*.dist-info`.
-O código-fonte está no endereço indicado.
+The licence texts that came with each are in `runtime/lib/python3.14/site-packages/*.dist-info`.
+The source code is at the address given.
 
-| Nome | Versão | Autores | Licença | Endereço |
+| Name | Version | Authors | Licence | Address |
 |---|---|---|---|---|""")
     for row in sorted(rows, key=lambda r: r[0].lower()):
         print("| " + " | ".join(row) + " |")

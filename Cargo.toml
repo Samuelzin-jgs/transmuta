@@ -1,6 +1,6 @@
 [package]
 name = "transmuta"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -9,3 +9,5 @@ image = { version = "0.25", default-features = false, features = ["png", "pnm"] 
 rfd = "0.18"
 serde_json = "1.0.157"
 ureq = { version = "3", default-features = false, features = ["json"] }
+# The same one that eframe uses, only to choose X11.
+winit = { version = "0.30", default-features = false, features = ["x11"] }
