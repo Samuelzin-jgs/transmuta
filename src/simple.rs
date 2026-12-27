@@ -51,6 +51,51 @@ fn about(key: &str) -> Option<&'static About> {
     KNOWN.1.iter().find(|a| a.key == key)
 }
 
+/// Sizes with square pixels.
+const SQUARE: [(&str, [(u32, u32); 5]); 2] = [("4:3", [(640, 480), (768, 576), (960, 720), (1440, 1080), (2880, 2160)]), ("16:9", [(854, 480), (1024, 576), (1280, 720), (1920, 1080), (3840, 2160)])];
+/// Pixel shapes at four times the colour carrier, 4:3 and 16:9, as in tbc-video-export.
+const NTSC: [&str; 2] = ["352:413", "25:22"];
+const PAL: [&str; 2] = ["259:311", "865:779"];
+/// The picture and the full frame with the borders of the signal. The full PAL line has 1135 samples; codecs need an even width.
+const FSC: [[(u32, u32); 2]; 2] = [[(760, 488), (910, 526)], [(928, 576), (1136, 626)]];
+
+/// Sizes and pixel shapes for a source at 4fsc, first as 4:3 and then as 16:9. None for any other video, known by its pixels or its frame.
+fn fsc((w, h): (i64, i64), pixel: f64, crop: (f64, f64)) -> Option<[[(u32, u32, &'static str); 4]; 2]> {
+    let value = |par: &str| par.split_once(':').map_or(1.0, |(a, b)| a.parse::<f64>().unwrap() / b.parse::<f64>().unwrap());
+    let near = |par: &str| (value(par) / pixel - 1.0).abs() < 0.004;
+    let pal = if NTSC.into_iter().any(near) || (matches!(w, 760 | 910) && (480..=528).contains(&h)) {
+        false
+    } else if PAL.into_iter().any(near) || (matches!(w, 928 | 1135 | 1136) && (576..=626).contains(&h)) {
+        true
+    } else {
+        return None;
+    };
+    let ratio = |(w, h): (u32, u32)| w as f64 / h as f64;
+    let [picture, full] = FSC[pal as usize];
+    let base = if (crop.0 / crop.1 - ratio(full)).abs() < (crop.0 / crop.1 - ratio(picture)).abs() { full } else { picture };
+    Some(if pal { PAL } else { NTSC }.map(|par| {
+        let exact = ratio(base) * value(par);
+        // 1440 and 1920, not 1434 and 1912.
+        let shape = [4.0 / 3.0, 16.0 / 9.0].into_iter().find(|s| (s / exact - 1.0).abs() < 0.01).unwrap_or(exact);
+        let up = |h: u32| ((h as f64 * shape / 2.0).round() as u32 * 2, h, "1:1");
+        [(base.0, base.1, par), up(720), up(1080), up(2160)]
+    }))
+}
+
+/// Proportions on screen before and after, when a forced pixel shape changes them visibly.
+fn stretch(crop: (f64, f64), pixel: f64, [w, h, par, square]: &[String; 4]) -> Option<(f64, f64)> {
+    let (a, b) = par.split_once(':')?;
+    let par = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
+    let before = crop.0 / crop.1 * pixel;
+    let frame = match (w.parse::<f64>(), h.parse::<f64>()) {
+        (Ok(w), Ok(h)) => w / h,
+        _ if square == "true" => before,
+        _ => crop.0 / crop.1,
+    };
+    let after = frame * par;
+    (before.is_finite() && before > 0.0 && (after / before - 1.0).abs() > 0.03).then_some((before, after))
+}
+
 pub struct State {
     pub page: &'static str,
     /// The list of filters to add is open.
@@ -101,7 +146,7 @@ impl App {
         let show = self.source.is_some() && !wide;
         self.preview.playing &= show || self.preview.detached;
         if show {
-            egui::Panel::left("steps").default_size(430.0).min_size(360.0).max_size(700.0).show(ui, |ui| self.steps(ui));
+            egui::Panel::right("steps").default_size(430.0).min_size(360.0).max_size(700.0).show(ui, |ui| self.steps(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| match self.simple.page {
             "Queue" => scroll(ui, |ui| {
@@ -252,6 +297,7 @@ impl App {
             Act::Name(key) => self.simple.naming = Some((key, String::new())),
             Act::Preset(i, v) => self.use_values(i, &v),
             Act::Add(i) => {
+                self.set(FILTERS, "filtersOn", "true".into());
                 // A preset shows best what the filter does. What was set before stays.
                 let middle = about(&self.filter_key(i)).and_then(|a| a.presets.iter().find(|p| p.0 == "Medium"));
                 if let Some((_, v)) = middle.filter(|_| self.values(i).is_empty()) {
@@ -325,11 +371,16 @@ impl App {
             }
         });
         if let Some(steps) = chosen {
+            self.set(FILTERS, "filtersOn", "true".into());
             self.cook(steps);
         }
         ui.add_space(4.0);
+        let mut all = self.filters_on();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Filters in use").size(16.0).strong());
+            let r = ui.checkbox(&mut all, RichText::new("Filters in use").size(16.0).strong());
+            if r.on_hover_text("Turns all filters off and on again. Their settings stay.").changed() {
+                self.set(FILTERS, "filtersOn", all.to_string());
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(egui::Button::new(RichText::new("+ Add a filter").strong().color(Color32::BLACK)).fill(ACCENT)).clicked() {
                     self.simple.adding = true;
@@ -342,9 +393,15 @@ impl App {
         if on.is_empty() {
             ui.label(RichText::new("None yet. Pick a kind of video above, or add a filter.").weak());
         }
-        for i in on {
-            self.filter_card(ui, i);
+        if !all {
+            ui.label(RichText::new("All filters are off: the preview and the conversion do not use them.").color(ACCENT));
         }
+        ui.scope(|ui| {
+            if !all {
+                ui.multiply_opacity(0.45);
+            }
+            on.into_iter().for_each(|i| self.filter_card(ui, i));
+        });
     }
 
     fn filter_card(&mut self, ui: &mut Ui, i: usize) {
@@ -581,19 +638,62 @@ impl App {
     }
 
     fn size(&mut self, ui: &mut Ui) {
-        card(ui, "Height of the result", |ui| {
-            let now = self.field(FILTERS, "resizeHeight").map(|f| f.value.clone()).unwrap_or_default();
-            let free = self.field(FILTERS, "resizeWidth").is_none_or(|f| f.value.is_empty());
+        let get = |n: &str| self.field(FILTERS, n).map(|f| f.value.clone()).unwrap_or_default();
+        let number = |n: &str| get(n).parse::<f64>().unwrap_or(0.0);
+        let now = [get("resizeWidth"), get("resizeHeight"), get("outputPar"), get("squarePixels")];
+        let size = self.source.as_ref().map_or((0, 0), |s| s.size);
+        let pixel = number("inputParW") / number("inputParH").max(1.0);
+        let crop = (size.0 as f64 - number("cropLeft") - number("cropRight"), size.1 as f64 - number("cropTop") - number("cropBottom"));
+        let mut new: Option<[String; 4]> = None;
+        card(ui, "Size of the result", |ui| {
+            ui.label("Same shape as the source");
             ui.horizontal_wrapped(|ui| {
                 for (text, height) in [("As it is", ""), ("480", "480"), ("720 (HD)", "720"), ("1080 (Full HD)", "1080"), ("2160 (4K)", "2160")] {
-                    if ui.add(egui::Button::new(text).selected(free && now == height)).clicked() {
-                        self.set(FILTERS, "resizeWidth", String::new());
-                        self.set(FILTERS, "resizeHeight", height.into());
+                    // Enlarged or reduced, the pixels become square and the width makes up for it.
+                    let to = ["", height, "", if !self.native { &now[3] } else if height.is_empty() { "false" } else { "true" }].map(String::from);
+                    if ui.add(egui::Button::new(text).selected(now == to)).clicked() {
+                        new = Some(to);
                     }
                 }
             });
-            ui.label(RichText::new("The width follows by itself.").small().weak());
+            if !self.native {
+                return;
+            }
+            for (shape, sizes) in SQUARE {
+                ui.add_space(4.0);
+                ui.label(shape);
+                ui.horizontal_wrapped(|ui| {
+                    for (w, h) in sizes {
+                        let to = [w.to_string(), h.to_string(), "1:1".into(), "false".into()];
+                        if ui.add(egui::Button::new(format!("{w} x {h}")).selected(now == to)).clicked() {
+                            new = Some(to);
+                        }
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            for (name, sizes) in ["4fsc normal (4:3)", "4fsc wide (16:9)"].into_iter().zip(fsc(size, pixel, crop).into_iter().flatten()) {
+                ui.add_space(4.0);
+                ui.label(name).on_hover_text("For tapes captured with vhs-decode. The first size keeps their pixel shape (PAR).\nThe others are enlarged with square pixels, PAR 1:1, in the right proportions.");
+                ui.horizontal_wrapped(|ui| {
+                    for (w, h, par) in sizes {
+                        let to = [w.to_string(), h.to_string(), par.into(), "false".into()];
+                        if ui.add(egui::Button::new(format!("{w} x {h}")).selected(now == to)).on_hover_text(format!("PAR {par}")).clicked() {
+                            new = Some(to);
+                        }
+                    }
+                });
+            }
+            if let Some((before, after)) = stretch(crop, pixel, &now) {
+                ui.label(RichText::new(format!("This changes the proportions from {before:.2}:1 to {after:.2}:1. Right if the source is marked wrong, as with widescreen tapes. Otherwise it stretches the picture: crop it first or choose another shape.")).color(ACCENT));
+            }
         });
+        if let Some(to) = new {
+            for (field, v) in ["resizeWidth", "resizeHeight", "outputPar", "squarePixels"].into_iter().zip(to) {
+                self.edits.remove(&format!("{FILTERS}/{field}"));
+                self.set(FILTERS, field, v);
+            }
+        }
         self.settings(ui, FILTERS, &["Crop/Resize"]);
     }
 
@@ -694,5 +794,29 @@ mod tests {
             assert!(r.steps.iter().all(|(k, p)| about(k).unwrap().presets.iter().any(|q| q.0 == *p)), "{}", r.name);
         }
         assert!(KNOWN.1.iter().all(|a| !a.about.is_empty() && !a.main.is_empty()));
+    }
+
+    #[test]
+    fn a_new_shape_is_noticed() {
+        let to = |w: u32, h: u32, p: &str| [w.to_string(), h.to_string(), p.into(), "false".into()];
+        let (tape, full, ntsc) = ((760.0, 488.0), (910.0, 526.0), 352.0 / 413.0);
+        assert_eq!(stretch(tape, ntsc, &["", "1080", "", "true"].map(String::from)), None);
+        assert_eq!(stretch(tape, ntsc, &to(1440, 1080, "1:1")), None);
+        assert!(stretch(tape, ntsc, &to(1920, 1080, "1:1")).is_some());
+        // The full frame is wider than 4:3.
+        assert!(stretch(full, ntsc, &to(1440, 1080, "1:1")).is_some());
+        let [normal, wide] = fsc((760, 488), 0.852, tape).unwrap();
+        assert_eq!(normal, [(760, 488, "352:413"), (960, 720, "1:1"), (1440, 1080, "1:1"), (2880, 2160, "1:1")]);
+        assert_eq!((wide[0], wide[2]), ((760, 488, "25:22"), (1920, 1080, "1:1")));
+        let [normal, wide] = fsc((910, 526), ntsc, full).unwrap();
+        assert_eq!((normal[2], wide[2]), ((1592, 1080, "1:1"), (2124, 1080, "1:1")));
+        for (w, h, par) in normal {
+            assert_eq!(stretch(full, ntsc, &to(w, h, par)), None);
+        }
+        assert_eq!(fsc((910, 526), ntsc, tape).unwrap()[0][0], (760, 488, "352:413"));
+        assert_eq!(fsc((1135, 626), 1.0, (1135.0, 626.0)).unwrap()[0][0], (1136, 626, "259:311"));
+        for (size, par) in [((720, 480), 8.0 / 9.0), ((720, 576), 16.0 / 15.0), ((720, 576), 12.0 / 11.0), ((1920, 1080), 1.0), ((640, 480), 1.0)] {
+            assert_eq!(fsc(size, par, (size.0 as f64, size.1 as f64)), None);
+        }
     }
 }

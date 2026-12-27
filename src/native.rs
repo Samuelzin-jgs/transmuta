@@ -288,6 +288,7 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
         audio: audio.iter().map(|a| a.about.clone()).collect(),
         frames: video.frames as u32,
         fps: rate(fps),
+        size: (video.width, video.height),
     };
     Ok(Media {
         path: path.into(),
@@ -336,7 +337,7 @@ fn chapter_file(list: &str, duration: f64) -> Res<String> {
 }
 
 /// "0-99; 500-800" as frame numbers, both ends included.
-fn parse_cuts(s: &str) -> Res<Vec<(u64, u64)>> {
+pub fn parse_cuts(s: &str) -> Res<Vec<(u64, u64)>> {
     s.split(';')
         .map(str::trim)
         .filter(|p| !p.is_empty())
@@ -703,9 +704,11 @@ impl Native {
         p.list("scan", "Scan of the file", &["auto", "progressive", "tff", "bff"], "auto", "tff: top field first. bff: bottom field first.");
         const TIME: [&str; 2] = ["Filtering", "Time"];
         p.at(&TIME, "");
-        p.text("cuts", "Keep only frames", "", "Ranges of frame numbers, for example 0-999; 5000-7500. Empty: everything.");
+        p.text("cuts", "Keep only frames", "", "Ranges of frame numbers of the source, for example 0-999; 5000-7500. Empty: everything. The buttons under the preview fill this in.");
         p.text("assumeFps", "Treat as (fps)", "", "Changes only the speed, without adding or dropping frames. The audio does not follow. Example: 25 or 24000/1001");
         p.text("changeFps", "Convert to (fps)", "", "Repeats or drops frames and keeps the duration. Example: 30000/1001");
+        p.at(&["Filtering"], "");
+        p.flag("filtersOn", "Use the filters", true, "Turns all filters off and on again at once, deinterlacing too. Their settings stay. Size, crop and cuts still apply.");
         p.at(&["Filtering", "FFmpeg"], "");
         p.text("ffmpegFilter", "Video filters", "", "FFmpeg filter chain, after the Vapoursynth filters. Example: hflip,eq=contrast=1.1\nNot shown in the preview.");
         for f in filters.as_array().into_iter().flatten() {
@@ -1042,7 +1045,7 @@ impl Native {
         // Values that belong to one file are not kept.
         let per_file = |m: &str, n: &str| {
             matches!(m, CHAPTERS | TAGS | SUBS)
-                || matches!(n, "input" | "output" | "videoStream" | "audioInput" | "autoCrop" | "cuts" | "scan" | "inputParW" | "inputParH" | "vsUseQTGMC")
+                || matches!(n, "input" | "output" | "videoStream" | "audioInput" | "autoCrop" | "cuts" | "scan" | "inputParW" | "inputParH" | "vsUseQTGMC" | "filtersOn")
                 || n.starts_with("crop")
                 || (m == AUDIO && n.contains('.'))
         };
@@ -1176,8 +1179,9 @@ impl Native {
         if let Some(p) = self.player.as_ref().filter(|p| p.script == script && p.fps > 0.0) {
             return Some((p.fps, true));
         }
-        let double = self.on(FILTER, "vsUseQTGMC") && self.get(FILTER, "vsQTGMC:fps") == "double";
-        let others = self.models[FILTER].iter().any(|f| f.name.starts_with("vsUse") && !matches!(f.name.as_str(), "vsUseQTGMC" | "vsUseYCDelay") && f.value == "true");
+        let on = self.on(FILTER, "filtersOn");
+        let double = on && self.on(FILTER, "vsUseQTGMC") && self.get(FILTER, "vsQTGMC:fps") == "double";
+        let others = on && self.models[FILTER].iter().any(|f| f.name.starts_with("vsUse") && !matches!(f.name.as_str(), "vsUseQTGMC" | "vsUseYCDelay") && f.value == "true");
         Some((source * if double { 2.0 } else { 1.0 }, !others))
     }
 
@@ -1221,6 +1225,9 @@ impl Native {
         let scan = if get("scan") == "auto" { v.scan } else { get("scan") };
         let field = ["progressive", "bff", "tff"].iter().position(|s| *s == scan).unwrap_or(0);
         let _ = writeln!(s, "clip = core.std.SetFrameProps(clip, _FieldBased={field}, _Matrix={matrix})");
+        if !preview && !get("cuts").is_empty() {
+            s += "frames = clip.num_frames\n";
+        }
         if preview {
             // A reader of its own: the filters are read far ahead, and one reader would jump between the two places.
             let again = s[start..].to_string();
@@ -1246,7 +1253,7 @@ impl Native {
             chain.push((50, format!("clip = core.std.AddBorders(clip, {l}, {}, {u}, {})", x - l, y - u)));
         }
         let fields = &self.models[FILTER];
-        for f in fields.iter().filter(|f| f.value == "true") {
+        for f in fields.iter().filter(|f| f.value == "true" && self.on(FILTER, "filtersOn")) {
             let Some(key) = f.name.strip_prefix("vsUse") else { continue };
             let prefix = format!("vs{key}:");
             let args: Vec<String> = fields
@@ -1279,7 +1286,7 @@ impl Native {
         if !preview {
             if !parse_cuts(get("cuts"))?.is_empty() {
                 needed = true;
-                let _ = writeln!(s, "clip = motor.keep(clip, {})", py(get("cuts")));
+                let _ = writeln!(s, "clip = motor.keep(clip, {}, frames)", py(get("cuts")));
             }
             if let Some(t) = self.given(FILTER, "assumeFps") {
                 needed = true;
@@ -1434,7 +1441,7 @@ impl Native {
                 let (n, d) = rate(t)?;
                 vf.push(format!("fps={n}/{d}"));
             }
-            if let Some(t) = self.given(FILTER, "ffmpegFilter") {
+            if let Some(t) = self.given(FILTER, "ffmpegFilter").filter(|_| self.on(FILTER, "filtersOn")) {
                 vf.push(t.into());
             }
             let par = self.shape(m)?.2;
@@ -1839,6 +1846,10 @@ mod tests {
         let report = n.preview(3, 1, 0).unwrap_err();
         assert!(report.contains("radius") && report.contains("VAPOURSYNTH SCRIPT"), "{report}");
         n.set(FILTER, "vsstd.BoxBlur:hradius", "").unwrap();
+        for (on, used) in [("false", false), ("true", true)] {
+            n.set(FILTER, "filtersOn", on).unwrap();
+            assert_eq!(n.script(n.media.as_ref().unwrap(), true).unwrap().0.contains("motor.apply"), used);
+        }
         n.set(FILTER, "vsUsestd.BoxBlur", "false").unwrap();
         let convert = |n: &mut Native, name: &str, set: &[(&str, &str, &str)]| {
             n.set(MAIN, "output", &dir.join(name).to_string_lossy()).unwrap();
@@ -1870,10 +1881,12 @@ mod tests {
         let (m, _) = convert(&mut n, "b.mp4", &sound);
         assert_eq!((m.video.par, m.audio.len(), m.audio[0].codec.as_str(), m.subs[0].codec.as_str()), ((1, 1), 1, "aac", "mov_text"));
         assert_eq!((m.video.width, m.video.height), (614, 472));
-        let cut = [(MAIN, "videoHandling", "x264"), (FILTER, "changeFps", ""), (FILTER, "cuts", "0-9; 30-39"), (SUBS, "s0.burn", "true"), ("x264Model", "b:v", "1M"), ("x264Model", "twoPass", "true"), (FILTER, "vsUsestd.BoxBlur", "true"), (FILTER, "vsstd.BoxBlur:hradius", "2")];
+        let cut = [(MAIN, "videoHandling", "x264"), (FILTER, "changeFps", ""), (FILTER, "cuts", "0-9; 30-39"), (SUBS, "s0.burn", "true"), ("x264Model", "b:v", "1M"), ("x264Model", "twoPass", "true"), (FILTER, "vsUsestd.BoxBlur", "true"), (FILTER, "vsstd.BoxBlur:hradius", "2"), (FILTER, "vsUseQTGMC", "true"), (FILTER, "vsQTGMC:fps", "double")];
         let (m, _) = convert(&mut n, "c.mkv", &cut);
         assert!((m.duration - 20.0 * 1001.0 / 30000.0).abs() < 0.1, "{}", m.duration);
-        assert_eq!(m.subs.len(), 0);
+        // Cut by the time of the source, though there are twice as many frames now.
+        assert_eq!((m.subs.len(), (m.video.fps.0 as f64 / m.video.fps.1 as f64).round()), (0, 60.0));
+        n.handle(Cmd::Set { model: FILTER.into(), field: "vsQTGMC:fps".into(), value: "normal".into() }).unwrap();
         for (codec, _) in n.codecs.clone() {
             // The driver may be missing.
             if !codec.starts_with("NVEnc") {

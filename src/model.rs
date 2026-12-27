@@ -321,6 +321,8 @@ pub struct Source {
     pub audio: Vec<String>,
     pub frames: u32,
     pub fps: f64,
+    /// Width and height. Only the own engine tells.
+    pub size: (i64, i64),
 }
 
 pub fn parse_source(analysis: &Value) -> Source {

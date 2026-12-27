@@ -848,10 +848,14 @@ def apply(clip, key, args, only="", merge=100, region="", gpu=False):
     return done
 
 
-def keep(clip, cuts):
-    """Only the given frame ranges: "0-99; 500-800"."""
+def keep(clip, cuts, frames):
+    """Only the given ranges, "0-99; 500-800", in frames of the source. Filters may have changed how many there are."""
+    rate = len(clip) / frames
     parts = [p.partition("-") for p in cuts.split(";") if p.strip()]
-    return core.std.Splice([clip[int(a):int(b) + 1] for a, _, b in parts])
+    parts = [clip[round(int(a) * rate):round((int(b) + 1) * rate)] for a, _, b in parts if round(int(a) * rate) < min(len(clip), round((int(b) + 1) * rate))]
+    if not parts:
+        raise ValueError("The cuts leave nothing of the video")
+    return core.std.Splice(parts)
 
 
 def main():

@@ -16,6 +16,13 @@ pub struct Preview {
     pub detached: bool,
     /// Follows every change of a setting by itself.
     pub auto: bool,
+    pub can_cut: bool,
+    /// Parts that stay, in frames of the source, both ends included. Empty: everything.
+    pub kept: Vec<(u64, u64)>,
+    /// What a button asks the cuts to be, in the notation of the setting.
+    pub new_cuts: Option<String>,
+    /// First and last frame marked, in frames of the source.
+    marks: [Option<u64>; 2],
     /// All three count the frames of the result: `times` as many as the source has.
     frames: u32,
     fps: f64,
@@ -75,11 +82,21 @@ impl View {
     }
 }
 
+/// The parts without the frames from `a` to `b`.
+fn without(parts: &[(u64, u64)], (a, b): (u64, u64)) -> Vec<(u64, u64)> {
+    let pieces = |&(from, to): &(u64, u64)| [(a > from).then(|| (from, to.min(a.saturating_sub(1)))), (b < to).then(|| (from.max(b + 1), to))];
+    parts.iter().flat_map(pieces).flatten().collect()
+}
+
 impl Preview {
     pub fn new() -> Self {
         Preview {
             detached: false,
             auto: true,
+            can_cut: false,
+            kept: vec![],
+            new_cuts: None,
+            marks: [None; 2],
             frames: 0,
             fps: 0.0,
             frame: 0,
@@ -106,7 +123,7 @@ impl Preview {
 
     /// Another file.
     pub fn open(&mut self, frames: u32, fps: f64) {
-        *self = Preview { detached: self.detached, auto: self.auto, mode: self.mode, split: self.split, seconds: self.seconds, frames, fps, frame: frames / 2, ..Self::new() };
+        *self = Preview { detached: self.detached, auto: self.auto, can_cut: self.can_cut, mode: self.mode, split: self.split, seconds: self.seconds, frames, fps, frame: frames / 2, ..Self::new() };
     }
 
     pub fn received(&mut self, ctx: &egui::Context, frame: u32, pictures: [ColorImage; 2], pars: [f32; 2], times: u32) {
@@ -251,12 +268,88 @@ impl Preview {
         self.picture(ui);
     }
 
+    /// Frames of the source.
+    fn length(&self) -> u64 {
+        (self.frames / self.times.max(1)) as u64
+    }
+
+    fn marked(&self) -> Option<(u64, u64)> {
+        let (a, b) = (self.marks[0].unwrap_or(0), self.marks[1].unwrap_or(self.length().saturating_sub(1)));
+        (self.marks != [None; 2] && a <= b).then_some((a, b))
+    }
+
+    /// Under the timeline: orange is what stays, white what is marked.
+    fn cut_strip(&self, ui: &mut Ui, bar: Rect) {
+        let (left, right) = (bar.left() + 8.0, bar.right() - 8.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(bar.width(), 5.0), Sense::hover());
+        if self.kept.is_empty() && self.marks == [None; 2] {
+            return;
+        }
+        let part = |(a, b): (u64, u64), top: f32, height: f32, color: Color32| {
+            let x = |n: u64| left + (right - left) * (n as f32 / self.length().max(1) as f32).min(1.0);
+            ui.painter().rect_filled(Rect::from_min_max(pos2(x(a), rect.top() + top), pos2(x(b + 1).max(x(a) + 2.0), rect.top() + top + height)), 0.0, color);
+        };
+        let all = [(0, self.length().saturating_sub(1))];
+        part(all[0], 0.0, 2.0, Color32::from_gray(70));
+        (if self.kept.is_empty() { &all[..] } else { &self.kept }).iter().for_each(|p| part(*p, 0.0, 2.0, ACCENT));
+        if let Some(m) = self.marked() {
+            part(m, 3.0, 2.0, Color32::WHITE);
+        }
+    }
+
+    fn cut_buttons(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label("Cut");
+            let here = (self.frame / self.times.max(1)) as u64;
+            for (i, text, tip) in [(0, "Start here", "Marks this frame as the first of a part."), (1, "End here", "Marks this frame as the last of a part.")] {
+                if ui.button(text).on_hover_text(tip).clicked() {
+                    self.marks[i] = Some(here);
+                    // The other end lies on the wrong side: it was for another part.
+                    if self.marked().is_none() {
+                        self.marks[1 - i] = None;
+                    }
+                }
+            }
+            let time = |n: u64| self.time((n * self.times as u64) as u32);
+            if let Some((a, b)) = self.marked() {
+                ui.label(format!("{} to {}", time(a), time(b + 1)));
+                let mut new = None;
+                if ui.button("Keep only this").on_hover_text("The result has only the marked part.").clicked() {
+                    new = Some(vec![(a, b)]);
+                }
+                let all = [(0, self.length().saturating_sub(1))];
+                let left = without(if self.kept.is_empty() { &all } else { &self.kept }, (a, b));
+                if ui.add_enabled(!left.is_empty(), egui::Button::new("Remove this")).on_hover_text("Takes the marked part out and joins the rest.").clicked() {
+                    new = Some(left);
+                }
+                if let Some(parts) = new {
+                    self.new_cuts = Some(parts.iter().map(|(a, b)| format!("{a}-{b}")).collect::<Vec<_>>().join("; "));
+                    self.marks = [None; 2];
+                } else if ui.button("Cancel").clicked() {
+                    self.marks = [None; 2];
+                }
+            } else if !self.kept.is_empty() {
+                let end = self.length();
+                let total = self.kept.iter().map(|(a, b)| (b + 1).min(end).saturating_sub(*a)).sum();
+                ui.label(RichText::new(format!("Result: {}", time(total))).color(ACCENT)).on_hover_text("The preview still plays the whole video. The strip under the timeline shows in orange what stays.");
+                if ui.button("Undo cuts").on_hover_text("Keeps the whole video again.").clicked() {
+                    self.new_cuts = Some(String::new());
+                }
+            }
+        });
+    }
+
     fn controls(&mut self, ui: &mut Ui) {
         let mut frame = self.frame;
         let last = self.frames.saturating_sub(1);
         ui.spacing_mut().slider_width = ui.available_width() - 8.0;
-        if ui.add(egui::Slider::new(&mut frame, 0..=last).show_value(false)).changed() {
+        let bar = ui.add(egui::Slider::new(&mut frame, 0..=last).show_value(false));
+        if bar.changed() {
             self.go(frame as i64);
+        }
+        if self.can_cut {
+            self.cut_strip(ui, bar.rect);
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -280,6 +373,9 @@ impl Preview {
                 self.go(frame as i64);
             }
         });
+        if self.can_cut {
+            self.cut_buttons(ui);
+        }
         ui.horizontal(|ui| {
             if ui.button("Update").on_hover_text("Renders this frame again with the current settings.").clicked() {
                 self.wanted = true;
@@ -489,5 +585,14 @@ mod tests {
         p.open(2, 25.0);
         (p.frame, p.playing) = (1, true);
         assert_eq!((p.request(&ctx, Instant::now()), p.playing), (None, false));
+    }
+
+    #[test]
+    fn removing_a_part_leaves_the_rest() {
+        assert_eq!(without(&[(0, 99)], (10, 19)), [(0, 9), (20, 99)]);
+        assert_eq!(without(&[(0, 99)], (0, 9)), [(10, 99)]);
+        assert_eq!(without(&[(0, 99)], (0, 99)), []);
+        assert_eq!(without(&[(0, 9), (20, 99)], (5, 29)), [(0, 4), (30, 99)]);
+        assert_eq!(without(&[(0, 9), (20, 99)], (12, 15)), [(0, 9), (20, 99)]);
     }
 }

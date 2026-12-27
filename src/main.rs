@@ -95,6 +95,8 @@ struct App {
     preview: Preview,
     /// When a setting that shows in the preview was last changed.
     changed: Option<Instant>,
+    /// The sound is converted only because of a cut.
+    sound_for_cut: bool,
     script: String,
     save_on_quit: bool,
     ask_close: bool,
@@ -150,6 +152,7 @@ impl App {
             rate: None,
             preview: Preview::new(),
             changed: None,
+            sound_for_cut: false,
             script: String::new(),
             save_on_quit: false,
             ask_close: false,
@@ -284,9 +287,14 @@ impl App {
             f.value = value.clone();
         }
         self.send(Cmd::Set { model: model.into(), field: field.into(), value });
-        if model == "FilteringModel" && field != "ffmpegFilter" && self.in_use(field) {
+        if model == "FilteringModel" && !matches!(field, "ffmpegFilter" | "cuts") && self.in_use(field) {
             self.changed = Some(Instant::now());
         }
+    }
+
+    /// The switch for all filters. The original engine has none.
+    fn filters_on(&self) -> bool {
+        self.field("FilteringModel", "filtersOn").is_none_or(|f| f.value == "true")
     }
 
     /// False for the settings of a filter that is off.
@@ -294,7 +302,27 @@ impl App {
         let fields = &self.models["FilteringModel"];
         let i = fields.iter().position(|f| f.name == field);
         let owner = self.filters.iter().find(|f| f.basic.iter().chain(&f.advanced).any(|n| Some(*n) == i));
-        owner.is_none_or(|f| fields[f.switch].value == "true")
+        owner.is_none_or(|f| fields[f.switch].value == "true" && self.filters_on())
+    }
+
+    /// The preview shows the cuts and has the buttons for them.
+    fn follow_cuts(&mut self) {
+        const M: &str = "MainTabModel";
+        self.preview.can_cut = self.native;
+        if let Some(cuts) = self.preview.new_cuts.take() {
+            let sound = self.source.as_ref().is_some_and(|s| !s.audio.is_empty());
+            if !cuts.is_empty() && sound && self.main_value("audioHandling") == "passthrough all" {
+                self.sound_for_cut = true;
+                self.set(M, "audioHandling", "convert all".into());
+                self.notice = Some((false, "The sound will be converted too, because copied sound cannot be cut. Its codec is chosen with the audio settings.".into()));
+            } else if cuts.is_empty() && std::mem::take(&mut self.sound_for_cut) && self.main_value("audioHandling") == "convert all" {
+                self.set(M, "audioHandling", "passthrough all".into());
+            }
+            self.edits.remove("FilteringModel/cuts");
+            self.set("FilteringModel", "cuts", cuts);
+        }
+        let text = self.field("FilteringModel", "cuts").map_or("", |f| &f.value);
+        self.preview.kept = native::parse_cuts(text).unwrap_or_default();
     }
 
     /// Renders the preview again shortly after the last change, not at every step of a slider or key.
@@ -1222,6 +1250,7 @@ impl eframe::App for App {
             self.detached(&ctx);
         }
         self.follow_changes(&ctx);
+        self.follow_cuts();
         while let Some((frame, playing)) = self.preview.request(&ctx, std::time::Instant::now()) {
             let c = Cmd::Preview { frame, times: self.preview.times, ahead: self.preview.ahead() };
             // Played frames come all the time and must not send what is still being typed.
