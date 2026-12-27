@@ -128,6 +128,7 @@ impl Page {
             max: f64::MAX,
             step: 1.0,
             elements: vec![],
+            default: None,
             named: true,
             pos: Some(Pos::new(order, &self.group)),
         });
@@ -557,13 +558,15 @@ fn filters() -> Res<Value> {
     let python = r.join("bin/python3.14");
     let meta = fs::metadata(&python).map_err(|_| format!("VapourSynth is missing in {}. Run instalar.sh.", r.display()))?;
     let err = |e: std::io::Error| e.to_string();
+    let limits = include_str!("limits.txt");
     fs::write(dir.join("motor.py"), source).map_err(err)?;
+    fs::write(dir.join("limits.txt"), limits).map_err(err)?;
     let mtime = meta.modified().map_err(err)?.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     fs::create_dir_all(r.join("config/vapoursynth")).map_err(err)?;
     let line = format!("{} = [{}, {}, \"{mtime}\"]\n", py(&vs.join("libvsscript.so").to_string_lossy()), py(&python.to_string_lossy()), py(&r.join("lib/libpython3.14.so").to_string_lossy()));
     fs::write(r.join("config/vapoursynth/vapoursynth.toml"), line).map_err(err)?;
     let mut h = DefaultHasher::new();
-    (source, mtime).hash(&mut h);
+    (source, limits, mtime).hash(&mut h);
     let cache = dir.join(format!("filtros-{:x}.json", h.finish()));
     if let Some(v) = fs::read(&cache).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         return Ok(v);
@@ -614,7 +617,7 @@ impl Native {
     /// Puts remembered values back, unless they no longer fit.
     fn insert(&mut self, model: &str, mut fields: Vec<Field>) {
         for f in &mut fields {
-            self.defaults.entry(format!("{model}/{}", f.name)).or_insert(f.value.clone());
+            f.default = Some(self.defaults.entry(format!("{model}/{}", f.name)).or_insert(f.value.clone()).clone());
             if let Some(v) = self.saved[model][&f.name].as_str()
                 && check(f, v).is_ok()
             {
@@ -723,7 +726,13 @@ impl Native {
                         }
                         p.list(&name, &label, &values, &default, &tip);
                     }
-                    _ => p.text(&name, &label, &default, &tip),
+                    _ => {
+                        let t = p.add(Kind::Text, &name, &label, &default, &tip);
+                        t.elements = a["values"].as_array().into_iter().flatten().map(text).collect();
+                        if let [min, max, step] = a["range"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>()[..] {
+                            (t.min, t.max, t.step) = (min, max, step);
+                        }
+                    }
                 }
             }
             p.number(&format!("vs{key}GimmickPosition"), "Position in the chain", f["order"].as_i64().unwrap_or(50), (0, 100), "Filters with a lower number run first. Crop and resize are at position 50.");
@@ -841,9 +850,12 @@ impl Native {
         if TWO_PASS.contains(&encoder) {
             p.flag("twoPass", "Two passes", false, "Only with a bit rate.");
         }
-        p.text("g", "Frames between keyframes (GOP)", "", "");
-        p.text("bf", "B-frames", "", "");
-        p.text("threads", "Threads", "", "");
+        let f = p.add(Kind::Text, "g", "Frames between keyframes (GOP)", "", "");
+        (f.min, f.max, f.step) = (1.0, 600.0, 1.0);
+        let f = p.add(Kind::Text, "bf", "B-frames", "", "");
+        (f.min, f.max, f.step) = (0.0, 16.0, 1.0);
+        let f = p.add(Kind::Text, "threads", "Threads", "", "");
+        (f.min, f.max, f.step) = (0.0, 64.0, 1.0);
         p.text("extra", "Free arguments", "", "Passed to FFmpeg as they are. Example: -x265-params aq-mode=3:zones=0,99,q=20");
         p.at(&[&tab], "Codec options");
         for mut o in opts {

@@ -17,6 +17,18 @@ try:
     raise SystemExit("should refuse")
 except KeyError:
     pass
+nnedi3 = next(f for f in motor.describe() if f["key"] == "znedi3.nnedi3")["params"]
+assert next(p for p in nnedi3 if p["name"] == "dh")["values"] == ["0 = off", "1 = on"]
+for f in motor.describe():
+    for p in f["params"]:
+        if "range" not in p:
+            continue
+        low, high, step = p["range"]
+        try:
+            default = float(p["default"] or low)
+        except ValueError:
+            default = low
+        assert low <= default <= high and 0 < step <= high - low, (f["key"], p)
 titles = [f["title"].lower() for f in motor.describe()]
 assert len(titles) > 300 and len(set(titles)) == len(titles)
 fields = core.std.SetFieldBased(core.std.BlankClip(format=vs.YUV420P8, width=128, height=96, length=4, color=(90, 128, 128)), 2)

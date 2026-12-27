@@ -9,7 +9,7 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, Vec2, vec2
 use engine::{Cmd, Dialog, Msg, Out};
 use model::*;
 use preview::Preview;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -83,6 +83,8 @@ struct App {
     /// Fields of FilteringModel that belong to a filter card.
     in_filter: Vec<bool>,
     search: String,
+    /// The only kind of filter to search, or empty.
+    kind: String,
     all_model: String,
     runs: Vec<Run>,
     progress: Option<(f32, f32, String, String)>,
@@ -136,6 +138,7 @@ impl App {
             only_on: false,
             in_filter: vec![],
             search: String::new(),
+            kind: String::new(),
             all_model: "MainTabModel".into(),
             runs: vec![],
             progress: None,
@@ -330,8 +333,9 @@ impl App {
         let text = label.unwrap_or(&f.label).to_string();
         let column = label_column(ui);
         let mut width = cell_width(f.kind);
-        if alone && matches!(f.kind, Kind::List | Kind::Text) {
-            width = (ui.max_rect().width() - column - 16.0).clamp(80.0, 220.0);
+        let slider = alone && f.slider().is_some();
+        if alone && (slider || matches!(f.kind, Kind::List | Kind::Text)) {
+            width = (ui.max_rect().width() - column - 48.0).clamp(80.0, 300.0);
         }
         let mut new = None;
         let r = ui.horizontal(|ui| {
@@ -355,7 +359,16 @@ impl App {
             } else if !text.is_empty() {
                 ui.label(RichText::new(&text).color(color));
             }
-            ui.add_enabled_ui(f.enabled, |ui| new = widget(ui, model, &f, &mut self.edits, width));
+            ui.add_enabled_ui(f.enabled, |ui| {
+                new = widget(ui, model, &f, &mut self.edits, width, slider);
+                if let Some(d) = f.default.as_ref().filter(|d| alone && **d != f.value) {
+                    let tip = format!("Back to: {}", if d.is_empty() { "auto" } else { d });
+                    if ui.small_button("x").on_hover_text(tip).clicked() {
+                        self.edits.remove(&format!("{model}/{}", f.name));
+                        new = Some(d.clone());
+                    }
+                }
+            });
         });
         if ui.rect_contains_pointer(r.response.rect) {
             let full = f.pos.as_ref().map_or("", |p| &p.tip);
@@ -411,11 +424,15 @@ impl App {
     /// Any of Hybrid's tabs, built from the engine's description of it.
     fn page(&mut self, ui: &mut Ui, model: &str, path: Vec<String>, scrolled: bool) {
         self.need(model);
-        let Some(fields) = self.models.get(model) else {
+        if !self.models.contains_key(model) {
             ui.spinner();
             return;
-        };
+        }
         let filtering = model == "FilteringModel";
+        if (path == ["Filtering"] || path == ["Deinterlacing"]) && self.filter_search(ui) {
+            return;
+        }
+        let Some(fields) = self.models.get(model) else { return };
         let mut names = vec![];
         let mut children: Vec<String> = vec![];
         let mut child = |tab: &[String]| {
@@ -465,9 +482,6 @@ impl App {
         self.list_buttons(ui, model, &path);
         if path == ["Jobs", "Queue"] {
             self.queue(ui);
-        }
-        if path == ["Filtering", "Vapoursynth"] && self.filter_search(ui) {
-            return;
         }
         if children.is_empty() {
             return;
@@ -814,21 +828,46 @@ impl App {
     fn filter_search(&mut self, ui: &mut Ui) -> bool {
         let active = self.active_filters();
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search all filters").desired_width(240.0));
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search all filters").desired_width(220.0));
+            let mut kinds: BTreeMap<&String, usize> = BTreeMap::new();
+            self.filters.iter().filter_map(|f| f.tab.last()).for_each(|k| *kinds.entry(k).or_default() += 1);
+            let shown = if self.kind.is_empty() { "All types" } else { &self.kind };
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("kind").width(170.0).height(500.0).selected_text(shown).show_ui(ui, |ui| {
+                if ui.selectable_label(self.kind.is_empty(), format!("All types ({})", self.filters.len())).clicked() {
+                    picked = Some(String::new());
+                }
+                for (kind, n) in kinds {
+                    if ui.selectable_label(self.kind == *kind, format!("{kind} ({n})")).clicked() {
+                        picked = Some(kind.clone());
+                    }
+                }
+            });
+            if let Some(k) = picked {
+                self.kind = k;
+            }
             ui.toggle_value(&mut self.only_on, format!("Only enabled ({})", active.len()));
         });
-        let needle = self.search.to_lowercase();
-        if needle.is_empty() && !self.only_on {
+        if self.search.trim().is_empty() && self.kind.is_empty() && !self.only_on {
             return false;
         }
-        let hits: Vec<usize> = (0..self.filters.len())
+        let mut hits: Vec<(bool, usize)> = (0..self.filters.len())
             .filter(|i| !self.only_on || active.contains(i))
-            .filter(|&i| [&self.filters[i].label, &self.models["FilteringModel"][self.filters[i].switch].name].iter().any(|t| t.to_lowercase().contains(&needle)))
+            .filter(|&i| self.kind.is_empty() || self.filters[i].tab.last() == Some(&self.kind))
+            .filter_map(|i| {
+                let f = &self.filters[i];
+                let switch = &self.models["FilteringModel"][f.switch];
+                // Below its first line the help lists every parameter.
+                let about = format!("{} {} {}", f.label, switch.name.trim_start_matches("vsUse"), switch.tip.lines().next().unwrap_or(""));
+                matches(&about, &self.search).then(|| (!matches(&f.label, &self.search), i))
+            })
             .collect();
+        // Those with the words in their own name come first.
+        hits.sort();
         if hits.is_empty() {
             ui.label(RichText::new("No filters.").weak());
         }
-        scroll(ui, |ui| hits.into_iter().for_each(|i| self.filter(ui, i, true)));
+        scroll(ui, |ui| hits.into_iter().for_each(|(_, i)| self.filter(ui, i, true)));
         true
     }
 
@@ -1281,43 +1320,100 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(2.0);
 }
 
+/// Whether every word is somewhere in the text.
+fn matches(text: &str, words: &str) -> bool {
+    let text = text.to_lowercase();
+    words.to_lowercase().split_whitespace().all(|w| text.contains(w))
+}
+
 /// Returns the new value once the person has finished changing it.
-fn widget(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32) -> Option<String> {
+fn widget(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32, slider: bool) -> Option<String> {
+    /// The box for typing, beside a slider or a list.
+    const BOX: f32 = 64.0;
+    let key = format!("{model}/{}", f.name);
+    let part = width - BOX - ui.spacing().item_spacing.x;
     match f.kind {
         Kind::Bool => None, // Drawn with its label by `cell`.
-        Kind::List => {
-            let mut new = None;
-            egui::ComboBox::from_id_salt((model, &f.name)).height(380.0).width(width).truncate().selected_text(&f.value).show_ui(ui, |ui| {
-                for e in &f.elements {
-                    if ui.selectable_label(*e == f.value, e).clicked() && *e != f.value {
-                        new = Some(e.clone());
-                    }
-                }
-            });
-            new
+        Kind::List => combo(ui, &key, f, width),
+        Kind::Text if !f.elements.is_empty() && part >= 80.0 => {
+            let picked = combo(ui, &key, f, part);
+            if picked.is_some() {
+                edits.remove(&key);
+            }
+            picked.or(text_edit(ui, model, f, edits, BOX))
+        }
+        Kind::Text => {
+            let slid = slider && slide(ui, &key, f, edits, part);
+            let typed = text_edit(ui, model, f, edits, if slider { BOX } else { width });
+            typed.filter(|_| !slid)
         }
         Kind::Int | Kind::Float => {
-            let key = format!("{model}/{}", f.name);
+            let slid = slider && slide(ui, &key, f, edits, part);
             let mut n: f64 = edits.get(&key).unwrap_or(&f.value).parse().unwrap_or(0.0);
-            let decimals = if f.kind == Kind::Int { 0 } else { 2 };
-            let drag = egui::DragValue::new(&mut n).range(f.min..=f.max).speed(f.step.max(0.01)).max_decimals(decimals);
-            let r = ui.add_sized([width, 24.0], drag);
+            let drag = egui::DragValue::new(&mut n).range(f.min..=f.max).speed(f.step.max(0.01)).max_decimals(if f.kind == Kind::Int { 0 } else { 2 });
+            let r = ui.add_sized([if slider { BOX } else { width }, 24.0], drag);
             if r.changed() {
                 edits.insert(key.clone(), n.to_string());
             }
-            if r.dragged() || r.has_focus() {
+            if slid || r.dragged() || r.has_focus() {
                 return None;
             }
             edits.remove(&key).filter(|v| *v != f.value)
         }
-        Kind::Text => text_edit(ui, model, f, edits, width),
     }
+}
+
+/// Elements of a text field are "value = meaning"; an empty value lets the filter decide.
+fn combo(ui: &mut Ui, key: &str, f: &Field, width: f32) -> Option<String> {
+    let value = |e: &str| if f.kind == Kind::Text { e.split(" = ").next().unwrap_or(e).to_string() } else { e.to_string() };
+    let name = |e: &str| if e.is_empty() { "auto".to_string() } else { e.to_string() };
+    let auto = (f.kind == Kind::Text && f.default.as_deref() == Some("")).then(String::new);
+    let shown = f.elements.iter().find(|e| value(e) == f.value).unwrap_or(&f.value);
+    let mut new = None;
+    egui::ComboBox::from_id_salt((key, "list")).height(380.0).width(width).truncate().selected_text(name(shown)).show_ui(ui, |ui| {
+        for e in auto.iter().chain(&f.elements) {
+            if ui.selectable_label(value(e) == f.value, name(e)).clicked() && value(e) != f.value {
+                new = Some(value(e));
+            }
+        }
+    });
+    new
+}
+
+/// Writes into the text beside it. True while it is held.
+fn slide(ui: &mut Ui, key: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32) -> bool {
+    let Some((min, max)) = f.slider() else { return false };
+    let now = edits.get(key).unwrap_or(&f.value).trim().parse::<f64>();
+    let mut n = now.clone().unwrap_or(min).clamp(min, max);
+    let r = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = width;
+            if now.is_err() {
+                // Empty, or a list of numbers: it stands nowhere.
+                ui.multiply_opacity(0.4);
+            }
+            // Steps of a wide range are too fine for a hand at its lower end.
+            let wide = max - min > 5000.0 && min >= 0.0;
+            ui.add(egui::Slider::new(&mut n, min..=max).show_value(false).step_by(if f.kind == Kind::Int { 1.0 } else { f.step }).logarithmic(wide))
+        })
+        .inner;
+    if r.changed() {
+        edits.insert(key.into(), number(n, f.decimals()));
+    }
+    r.dragged()
+}
+
+/// "0.50" and "3.0" as people write them: 0.5 and 3.
+fn number(n: f64, decimals: usize) -> String {
+    let s = format!("{n:.decimals$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').into() } else { s }
 }
 
 fn text_edit(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32) -> Option<String> {
     let key = format!("{model}/{}", f.name);
     let mut s = edits.get(&key).unwrap_or(&f.value).clone();
-    let r = ui.add(egui::TextEdit::singleline(&mut s).id_salt(&key).desired_width(width).align(egui::Align2::LEFT_CENTER));
+    let hint = if f.slider().is_some() || !f.elements.is_empty() { "auto" } else { "" };
+    let r = ui.add(egui::TextEdit::singleline(&mut s).id_salt(&key).hint_text(hint).desired_width(width).align(egui::Align2::LEFT_CENTER));
     if r.changed() {
         edits.insert(key.clone(), s);
     }
@@ -1338,4 +1434,15 @@ fn style(ctx: &egui::Context) {
         s.visuals.selection.bg_fill = Color32::from_rgb(110, 68, 34);
         s.visuals.hyperlink_color = ACCENT;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_search_words() {
+        assert_eq!([number(0.5, 2), number(3.0, 1), number(100.0, 0), number(0.0, 2)], ["0.5", "3", "100", "0"]);
+        assert!(matches("NNEDI3 field interpolation", "field nned") && matches("x", " ") && !matches("NNEDI3", "nnedi x"));
+    }
 }

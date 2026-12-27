@@ -2,6 +2,7 @@
 import enum
 import inspect
 import json
+import math
 import re
 import os
 import sys
@@ -296,6 +297,136 @@ def plain_default(v):
     return repr(v) if isinstance(v, (bool, int, float, str, tuple, list)) else ""
 
 
+def limits():
+    """What limits.txt knows: per filter, and per function name, since several plugins offer the same function."""
+    out = {}
+    for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "limits.txt"), encoding="utf-8"):
+        key, *params = line.split()
+        if key == "#":
+            continue
+        known = {}
+        for p in params:
+            name, v = p.split("=")
+            known[name] = [json.loads(n) if n else None for n in (v.split("|") if "|" in v else v.split(".."))], "|" in v
+        out[key] = known
+        for name, v in known.items():
+            out.setdefault(key.partition(".")[2].lower(), {}).setdefault(name, v)
+    return out
+
+
+ON_OFF = re.compile(r"""(?x)chroma|scalep|hp|prefer_props|fulls?|fulld|tffd?|use_shared_memory|zmean|ucubic|cost3|show|constant|autogamma|autolevel|norow|d[hw]
+    |residual|adaptive_aggregation|zero_init|fast_fused|info|approximate_gamma|chromatic_adaptation|dyn|staticnoise|corplane|expand|mt|transpose_first
+    |int16_\w+|exp|show_\w+|conservative_mask|aggressive|fitluma|fullscan|decimate|use_\w+|segmenthor|segmentvert|original|blur_first|dynamic_grain
+    |keep_tv_range|unghost|borderfix|dryrun|mChroma|mchroma|tv_range|sceneref|force(_\w+)?|interlacedd?|display|denoise|noblend|ssd|exPP|tcfv1|motpn|mark
+    |modify_duration|extend|inverse_tone_mapping|gamut_expansion|dynamic_peak_detection|debug|scale|luma|stabilize|mask_first_plane|metric|contra""")
+# Upper ends for what has none: they only say how far the slider goes, any number can be typed.
+GUESS = [(re.compile(p), r) for p, r in (
+    (r"fps\w*|format|frames?|first|last|[xywh]|src_\w+|width|height|left|right|top|bottom|border_\w|sar|dar|\w*lap_?\w*file|frame_\w+|total\w*|lut3d_size", None),
+    (r"device\w*|gpu_id", (0, 3)), (r"num_streams|gpu_thread", (1, 8)), (r"\w*threads|ncpu", (0, 32)),
+    (r"opt", (0, 4)), (r"range(_in)?", (0, 1)), (r"noise_restore", (0, 1)), (r"mode", (0, 24)), (r"seed", (0, 1000)),
+    (r"thscd1", (0, 400)), (r"thscd2", (0, 100)), (r"thsad\w*", (0, 1500)), (r"tr", (0, 6)),
+    (r"[hv]?rad(ius)?\w*|\w+_radius|filterRadius|mrad", (0, 16)), (r"[hv]?passes|iterations|refine", (0, 8)),
+    (r"block_?size|blksize|block_?[xy]|block", (4, 64)), (r"overlap", (0, 32)), (r"sigma\w*", (0, 20)), (r"blur\w*", (0, 4)),
+    (r"th(r|resh|reshold|[YUVCm12_]).*|t[a-z]?th.*|\w+_?thr(esh(old)?)?", (0, 255)), (r"\w*str(ength)?|sharp\w*|contra_str", (0, 10)),
+    (r"alpha|beta|similarity|bias|merge_factor", (0, 1)), (r"gamma|gcor", (0, 5)), (r"filter_param_\w+", (-1, 8)), (r"nominal_luminance", (0, 1000)),
+    (r"[ab]offset", (-51, 51)), (r"\w*var|grain", (0, 20)), (r"sx|sy", (-10, 10)),
+)]
+
+
+QTGMC_RANGE = {
+    "prefilter__sc_threshold": (0, 1), "prefilter__limit": (0, 20), "prefilter__strength": (0, 5), "analyze__force_tr": (0, 6), "denoise__tr": (0, 6), "sharpen__strength": (0, 2),
+    "sharpen__offset": (0, 2), "sharpen__thin": (0, 1), "back_blend__scale": (0, 8), "sharpen_limit__radius": (0, 5), "sharpen_limit__clamp": (0, 20),
+    "motion_blur__fps_divisor": (1, 8),
+}
+
+
+def named(e, prefix):
+    return [f"{m.value} = {m.name.lower().removeprefix(prefix).replace('_', ' ')}" for m in e if m.value >= 0]
+
+
+def choices():
+    """Values to pick by name. Text before " = " is the value."""
+    out = {
+        "planes": ["0 = luma", "1,2 = chroma", "0,1,2 = all", "1 = U", "2 = V"],
+        "nsize": ["0 = 8x6", "1 = 16x6", "2 = 32x6", "3 = 48x6", "4 = 8x4", "5 = 16x4", "6 = 32x4"],
+        "nns": ["0 = 16 neurons", "1 = 32 neurons", "2 = 64 neurons", "3 = 128 neurons", "4 = 256 neurons"],
+        "qual": ["1 = fast", "2 = better"],
+        "etype": ["0 = absolute error", "1 = squared error"],
+        "matrix_s": "709 470bg 170m 2020ncl 2020cl 240m fcc ycgco ictcp rgb unspec".split(),
+        "transfer_s": "709 601 470m 470bg 240m linear log100 log316 st2084 std-b67 srgb xvycc 2020_10 2020_12 unspec".split(),
+        "primaries_s": "709 170m 470m 470bg 240m film 2020 st428 st431-2 st432-1 jedec-p22 unspec".split(),
+        "range_s": ["limited", "full"],
+        "chromaloc_s": "left center top_left top bottom_left bottom".split(),
+        "dither_type": "none ordered random error_diffusion".split(),
+        "filter": "point bilinear bicubic spline16 spline36 spline64 lanczos".split(),
+        "resample_filter_uv": "point bilinear bicubic spline16 spline36 spline64 lanczos".split(),
+        "matrix": named(vs.MatrixCoefficients, "matrix_"),
+        "transfer": named(vs.TransferCharacteristics, "transfer_"),
+        "primaries": named(vs.ColorPrimaries, "primaries_"),
+        "chromaloc": named(vs.ChromaLocation, "chroma_"),
+        "blksize": ["8", "16", "32", "64"],
+        "blockx": ["4", "8", "16", "32", "64"],
+        "blocky": ["4", "8", "16", "32", "64"],
+    }
+    for n in ("matrix", "transfer", "primaries", "chromaloc"):
+        out[n + "_in"], out[n + "_in_s"] = out[n], out[n + "_s"]
+    return out | {"range_in_s": out["range_s"]}
+
+
+def friendly(filters):
+    """Gives text parameters a list to pick from ("values") or a slider ("range": from, to, step) where that makes sense."""
+    known, picks = limits(), choices()
+    for f in filters:
+        plugin = f["key"] != "QTGMC" and f["key"].partition(".")[0] not in SETS
+        # A twin of another plugin mostly takes the same values.
+        table = known.get(f["key"].partition(".")[2].lower(), {}) | known.get(f["key"], {}) if plugin else {}
+        for p in f["params"]:
+            of, name = p.pop("of", ""), p["name"].rpartition("__")[2]
+            if p["type"] != "text":
+                continue
+            ends, listed = table.get(name, ([None, None], False))
+            array, of = of.endswith("[]"), of.removesuffix("[]")
+            whole = of == "int"
+            if name in picks and (of == "data") == (name.endswith("_s") or name in ("dither_type", "resample_filter_uv", "filter")) and not (name == "matrix" and listed):
+                p["values"] = picks[name]
+            elif of == "bool":
+                p["values"] = ["true = on", "false = off"]
+            elif p["default"] == "HV":
+                p["values"] = ["HV = both", "H = horizontal", "V = vertical"]
+            elif name == "field" and plugin and ends[0] == 0 and ends[-1] == 3:
+                p["values"] = ["0 = same rate, bottom first", "1 = same rate, top first", "2 = double rate, bottom first", "3 = double rate, top first"]
+            elif plugin and whole and ON_OFF.fullmatch(name) and (ends == [0, 1] or ends == [None, None]):
+                p["values"] = ["0 = off", "1 = on"]
+            elif listed:
+                p["values"] = [str(n) for n in ends]
+            elif of in ("int", "float"):
+                try:
+                    default = float(p["default"])
+                except ValueError:
+                    if p["default"]:
+                        continue
+                    default = None
+                low, high = ends
+                guess = next((r for pattern, r in GUESS if pattern.fullmatch(name)), ())
+                if not plugin and default and guess and not guess[1] / 100 <= default <= guess[1]:
+                    guess = ()
+                guess = QTGMC_RANGE.get(p["name"], guess) if f["key"] == "QTGMC" else guess
+                if guess is None:
+                    continue
+                if not guess and default:
+                    guess = (min(0, 4 * default), max(1, 4 * default) if abs(default) >= 0.1 else 10 * default)
+                if high is None:
+                    # A whole curve or table is not a matter of one number.
+                    if array and not guess and low is None:
+                        continue
+                    high = max(guess[1] if guess else 0, (default or 0) * 2, (low or 0) * 4, 0 if guess else 100 if whole else 10)
+                low = low if low is not None else min(guess[0] if guess else 0, high - 1)
+                if whole and high - low <= 8 and re.fullmatch("(?i).*(mode|type|algo|method|function|csp).*", name):
+                    p["values"] = [str(n) for n in range(int(low), int(high) + 1)]
+                elif low < high:
+                    p["range"] = [low, high, 1 if whole else min(1, 10.0 ** math.floor(math.log10(min((high - low) / 100, abs(default or high) / 5))))]
+
+
 def enum_of(annotation):
     """The first enum named by an annotation, for its list of names."""
     for a in (annotation, *getattr(annotation, "__args__", ())):
@@ -319,6 +450,12 @@ def params_of(func):
     return out
 
 
+def number_of(p):
+    """Whether a parameter takes a "float", an "int" or a "bool"."""
+    kinds = (type(p.default), p.annotation, *getattr(p.annotation, "__args__", ()))
+    return next((t.__name__ for t in (float, int, bool) if t in kinds), "")
+
+
 def python_params(func, prefix=""):
     params = params_of(inspect.unwrap(func))
     texts, out = doc_args(func.__doc__), []
@@ -330,6 +467,7 @@ def python_params(func, prefix=""):
             "name": prefix + p.name, "tip": texts.get(p.name, ""), "default": plain_default(p.default),
             "type": "bool" if isinstance(p.default, bool) else "enum" if e else "text",
             "values": [m.name for m in e][:60] if e else [], "required": p.default is p.empty,
+            "of": number_of(p),
         })
     return out
 
@@ -351,10 +489,6 @@ def describe():
     for s in stages.split():
         params += python_params(getattr(QTempGaussMC, s), s + "__")
     by_preset = {n for p in PRESETS for n in preset_args(p)}
-    for p in params:
-        # A shown default would be taken for the preset's, and typing that same value would not count as a change.
-        if p["name"] in by_preset and p["type"] != "bool":
-            p["default"] = ""
     out.append({"key": "QTGMC", "tab": "Deinterlacing", "tip": inspect.cleandoc(QTempGaussMC.__doc__ or ""), "params": params})
     for module, tab in SETS.items():
         m = __import__(module)
@@ -378,11 +512,16 @@ def describe():
             nodes = [a for a in args if a[1].startswith("vnode") and "opt" not in a]
             if SKIP_NAME.search(f.name) or len(nodes) != 1 or args[0] is not nodes[0] or not f.return_signature.startswith("clip:vnode"):
                 continue
-            params = [{"name": a[0], "tip": f"Type: {a[1]}" + ("" if "opt" in a else FIELD_TIP[a[0]] if a[0] in FIELD_ORDER else " (required)"), "default": "", "type": "text", "values": [], "required": "opt" not in a and a[0] not in FIELD_ORDER}
+            params = [{"name": a[0], "tip": f"Type: {a[1]}" + ("" if "opt" in a else FIELD_TIP[a[0]] if a[0] in FIELD_ORDER else " (required)"), "default": "", "type": "text", "values": [], "required": "opt" not in a and a[0] not in FIELD_ORDER, "of": a[1]}
                       for a in args[1:] if a[1].rstrip("[]") in ("int", "float", "data")]
             if any(a[1].rstrip("[]") not in ("int", "float", "data") and "opt" not in a for a in args[1:]):
                 continue
             out.append({"key": f"{plugin.namespace}.{f.name}", "tab": SPACE.get(plugin.namespace, "Others"), "tip": f"{plugin.name}\n{f.signature}", "params": params})
+    friendly(out)
+    for p in out[0]["params"]:
+        # A shown default would be taken for the preset's, and typing that same value would not count as a change.
+        if p["name"] in by_preset and p["type"] != "bool":
+            p["default"] = ""
     name_filters(out)
     for f in out:
         # Plugins with filters of many kinds have some of these too.

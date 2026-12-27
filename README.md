@@ -18,6 +18,7 @@ Isso põe o programa em `~/.local/bin` e no menu de aplicativos, já com o Vapou
 |---|---|
 | `src/native.rs` | motor próprio: ajustes, script e comandos |
 | `src/motor.py` | descreve e aplica os filtros, faz a prévia |
+| `src/limits.txt` | limites que os próprios plugins informam, para os sliders |
 | `src/queue.rs` | fila, em processo separado (`transmuta --fila`) |
 | `src/problems.rs` | relatórios da aba Errors |
 | `src/engine.rs` | motor original (Hybrid) |

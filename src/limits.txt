@@ -1,0 +1,158 @@
+# What the plugins themselves answer when asked for an absurd value: from..to, or the only values accepted.
+anime4kcpp.ACUpscale factor=1..
+autolevels.AutoGamma filterRadius=0.. gamma=0.. gammax=..10 gammin=..1 input_high=0..255 input_low=0..255 midpoint=..1 minRng=..128 output_high=0..255 output_low=0..255 sc2Perc=..100 sc2th=..256
+autolevels.AutoLevels filterRadius=0.. gamma=0.. gammax=..10 gammin=..1 input_high=0..255 input_low=0..255 midpoint=..1 minRng=..128 output_high=0..255 output_low=0..255 sc2Perc=..100 sc2th=..256
+awarpsharpmt.aBlur blur=0.. blurC=0.. blurV=0.. blurVC=0.. chroma=0..6 type=0..4
+awarpsharpmt.aSobel chroma=0..6 thresh=0..255 threshC=0..255
+awarpsharpmt.aWarpSharp blurlevel=1..4 bm=0..2 cm=0..2 depth=0..64 thresh=0..1
+awarpsharpmt.aWarpSharp2 blur=0.. blurC=0.. blurV=0.. blurVC=0.. chroma=0..6 depth=-128..127 depthC=-128..127 depthV=-128..127 depthVC=-128..127 thresh=0..255 threshC=0..255 type=0..4
+bifrost.Bifrost blockx=0.. blocky=0..
+bifrost.BlockDiff blockx=0.. blocky=0..
+bm3d.Basic block_size=1..64 bm_range=0.. group_size=1..256 hard_thr=0.. sigma=0.. th_mse=0..
+bm3d.RGB2OPP sample=0|1
+bm3d.VBasic block_size=1..64 bm_range=0.. group_size=1..256 hard_thr=0.. ps_range=0.. radius=1..16 sigma=0.. th_mse=0..
+bm3dvk.BM3D block_step=1..8 bm_range=0.. extractor_exp=0..127 ps_num=1..8 ps_range=0.. radius=0..15 sigma=0..
+bm3dvk2.BM3D block_size=1..64 block_step=1..8 bm_step=1..7 group_size=1..256 hard_thr=0.. ps_num=1..8 ps_step=1..4 radius=0..16 sigma=0.. th_mse=0..
+bore.SinglePlaneWeighted sigmaD=0.. sigmaR=0.. sigmaS=0..
+bwdif.Bwdif field=0|1|2|3
+cas.CAS sharpness=0..1
+deblock.Deblock quant=0..60
+decross.DeCross margin=0..4 noise=0..65535 thresholdy=0..65535
+dedot.Dedot chroma_t1=0..255 chroma_t2=0..255 luma_2d=0..510 luma_t=0..255
+deen.Deen min=0..1 rad=1..4 thrUV=0..255 thrY=0..255 tthUV=0..255 tthY=0..255
+deflicker.Deflicker border=0.. lmax=..255 lmin=..255 percent=0..100
+defreq.DeFreq cutx=0..300 cuty=0..300 dx=0..50 dx2=0..50 dx3=0..50 dx4=0..50 dy=0..50 dy2=0..50 dy3=0..50 dy4=0..50 fx=0..100 fx2=0..100 fx3=0..100 fx4=0..100 fy=-100..100 fy2=-100..100 fy3=-100..100 fy4=-100..100 show=0|1|2
+descratch.DeScratch blurlen=0..200 border=0..5 keep=0..100 maxangle=0..90 maxgap=0.. maxlen=0.. maxwidth=1..15 mindif=0.. minlen=0.. minwidth=1..15 modeu=0..3 modev=0..3 modey=0..3
+despot.DeSpot asm_opt=0..3 blur=0..4 dilate=0..1000 mark_v=0..255 maxpts=0..10000000 merode=0..100 mheight=0..32000 minpts=0..10000000 mscene=0..100 mthres=0..255 mwidth=0..32000 p1=0..255 p1percent=0..100 p2=0..255 pheight=0..32000 pwidth=0..32000 seg=0..2 show=0..2 sign=-2..2 spotmax1=1..10000000 spotmax2=1..10000000 tsmooth=0..255
+dust.FaeryDust edge_thresh=1..255 limit_edge=0..64 mode=0..3 scthresh=1..255 temporal=0|1 tr=1..5
+dust.GoldDust edge_thresh=1..255 limit_edge=0..64 mode=0..3 scthresh=1..255 temporal=0|1 tr=1..5
+dust.PixieDust edge_thresh=1..255 limit_edge=0..64 mode=0..3 scthresh=1..255 temporal=0|1 tr=1..5
+dust.SpaceDust edge_thresh=1..255 limit_edge=0..64 mode=0..3 scthresh=1..255
+edgefixer.Continuity radius=0..
+edgemasks.Cross scale=0..
+edgemasks.ExKirsch scale=0..
+edgemasks.ExPrewitt scale=0..
+edgemasks.ExSobel scale=0..
+edgemasks.FDoG scale=0..
+edgemasks.Kirsch scale=0..
+edgemasks.Kroon scale=0..
+edgemasks.Prewitt scale=0..
+edgemasks.Robinson3 scale=0..
+edgemasks.Robinson5 scale=0..
+edgemasks.RScharr scale=0..
+edgemasks.Scharr scale=0..
+edgemasks.Sobel scale=0..
+edgemasks.Tritical scale=0..
+eedi2.EEDI2 dstr=0.. estr=0.. field=0|1|2|3 lthresh=0.. map=0|1|2|3 maxd=1..29 mthresh=0.. nt=0.. pp=0|1|2|3 vthresh=0..
+eedi3m.EEDI3 alpha=0..1 beta=0..1 field=0|1|2|3 gamma=0.. mdis=1..40 nrad=0..3 vcheck=0|1|2|3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+exblend.AnimDeblend kappa=0.. minweight=0.01..0.49 rho=0.. strength=0..1
+exblend.ExBlend compub=0..2 decompix=1|2 disp=0..4 ithresh=0..100 lockthresh=0..100 pal=-1|0|1
+fb.FillBorders interlaced=-1|0|1
+fmtc.resample invkstaps=1..128 invkstapsh=1..128 invkstapsv=1..128 scale=0.. scaleh=0.. scalev=0.. sh=0.. sw=0.. taps=1..128 tapsh=1..128 tapsv=1..128 total=0.. totalh=0.. totalv=0..
+fmtc.transfer ambient=0.1.. debug=0..
+focus2.TemporalSoften2 chroma_threshold=0..65280 luma_threshold=0..65280 radius=1..7
+frfun7.Frfun7 r1=2|3
+ftf.FixFades mode=0|1|2
+grain.Add hcorr=0..1 vcorr=0..1
+grwrld.grayworld cc=0|1
+hqdn3d.Hqdn3d chrom_spac=0..255 chrom_tmp=0..255 lum_spac=0..255 lum_tmp=0..255
+iscombed.IsCombed cthresh=0..255 metric=0|1 mi=0..
+knlm.KNLMeansCL a=1.. d=0.. mode_9_to_15bits=0|1|2 ocl_r=0.. ocl_x=0.. ocl_y=0.. s=0..8 wmode=0..3 wref=0..
+knlmvk.KNLMeans a=1..128 d=0..64 s=0..8 wmode=0..3 wref=0..
+neo_fft.DFTTest alpha=0.. f0beta=0.. ftype=0..4 ssystem=0..1 tbsize=1..15 tmode=0..1
+neo_fft.FFT3D beta=1.. bh=2.. bt=-1..5 bw=2.. cache_frames=-1.. cache_mb=-1.. hr=0.. pcutoff=0.. scutoff=0.. sigma=2..4 sigma3=2..4 sigma4=2..4 wintype=0..2
+neo_minideen.MiniDeen radius=1..7 threshold=2..255
+neo_smo.CCD scale=1.. temporal_radius=..10
+neo_smo.Cnr4 radius=1..10 tmode=0..4 wmode=0..3
+neo_smo.Deen scenechange=-1..254
+neo_smo.TemporalMedian radius=1..10
+neo_smo.TemporalSoften radius=1..10 scenechange=-1..254
+neo_vd.VagueDenoiser method=0|1|2 nsteps=1.. percent=0..100 threshold=0..
+nlm_ispc.NLMeans a=0.. d=0.. s=0.. wmode=0|1|2|3 wref=0..
+noise.Add hcorr=0..1 type=0|1|2|3|4 vcorr=0..1
+pp7.DeblockPP7 mode=0|1|2 qp=1..63
+rcnv.RealCUGAN tilesize_x=32.. tilesize_y=32..
+rdfl.ReduceFlicker strength=1|2|3
+retinex.MSRCP lower_thr=0..1 sigma=0.. upper_thr=0..1
+retinex.MSRCR lower_thr=0..1 restore=0.. sigma=0.. upper_thr=0..1
+rsnv.RealSR model=0|1 tilesize_x=32.. tilesize_y=32..
+sangnom.SangNom aa=0..128 order=0..2
+smoothuv.SmoothUV radius=1..7 threshold=0..450
+sneedif.NNEDI3 etype=0|1 field=0|1|2|3 nns=0|1|2|3|4 nsize=0|1|2|3|4|5|6 pscrn=0|1|2 qual=1|2
+srmdnv.SRMD tilesize_x=32.. tilesize_y=32..
+std.BoxBlur hradius=..30000 vradius=..30000
+std.Levels gamma=0..
+std.Trim length=..1
+tcanny.TCanny mode=-1|0|1 op=0|1|2|3|4|5|6 scale=0.. sigma=0.. sigma_v=0..
+tcannyx.TCanny mode=-1|0|1 sigma=0.. sigma_v=0..
+text.FrameNum alignment=1..9 scale=0..
+text.FrameProps alignment=1..9 scale=0..
+tivtc.TDecimate conCycle=2.. cycle=0.. cycleR=0.. hybrid=0|1|2|3 mode=0|1|2|3|4|5|6|7 sceneThresh=0..100 vfrDec=0|1 vidDetect=0|1|2|3|4
+tivtc.TFM PP=0.. field=-1|0|1 flags=0|1|2|3|4|5 micmatching=0|1|2|3 micout=0|1|2 mode=0|1|2|3|4|5|6|7 order=-1|0|1 ovrDefault=0|1|2 scthresh=0..100 slow=0|1|2
+vcm.Circles cint=10.. dots=1..4 frad=64.. rgb=0..255
+vcm.DeJitter thresh=0.01..0.5
+vcm.F1QClean fromf=..245 span=3..63
+vcm.F2QSharp scale=1e-06..1000000 wn=0.0001..0.99
+vcm.Fan span=3..51
+vcm.Fisheye fov=40..170 frad=64.. method=1..5 q=1..4 rix=1..1.5
+vcm.GBlur ksize=3..11
+vcm.Grid bcolor=0..255 color=0..255 lineint=4..100 vbcolor=0..255
+vcm.Hist limit=0..99
+vcm.Mean grid=3..11
+vcm.Median maxgrid=3..11
+vcm.Pattern orient=1..4 overlay=0.004..1 type=1..5
+vcm.SaltPepper tol=0..5
+vcm.Veed mlimit=0..10 plimit=0..10 rad=1..8 str=1..8
+vinverse.vinverse amnt=0.. thr=0..65535 uv=1|2|3
+vinverse.vinverse2 amnt=0.. uv=1|2|3
+vsfeel.Bilateral block_x=0.. block_y=0.. radius=0..32767 sigma_color=0.. sigma_spatial=0..32767
+vsfeel.BM3Dv2 block_step=1..8 bm_range=1..8192 extractor_exp=0..127 matrix=0|1|2|4|5|6|7|9|10|100 ps_num=1..8 ps_range=1..8192 radius=0..16 sigma=0..
+vsfeel.DFTTest f0beta=0.. ftype=0|1|2|3|4 pmax=0.. pmin=0.. sigma=0.. sigma2=0.. sosize=0..15 ssystem=0|1 swin=0..11 tbsize=1..7 twin=0..11
+vsfeel.EEDI3 alpha=0..1 beta=0..1 field=0|1|2|3 gamma=0.. mdis=1..40 nrad=0..3 vcheck=0|1|2|3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vsfeel.EEDI3H alpha=0..1 beta=0..1 field=0|1|2|3 gamma=0.. mdis=1..40 nrad=0..3 vcheck=0|1|2|3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vsfeel.NLMeans a=1..64 d=0..16 s=0..8 wmode=0..3 wref=0..
+vsfeel.NNEDI3 etype=0|1 field=0|1|2|3 nns=0..4 nsize=0..6 pscrn=0..4 qual=1|2
+vsfeel.WNNM block_size=1..64 block_step=0.. bm_range=0..4096 group_size=1..64 ps_num=1..64 ps_range=0..4096 radius=0..15 sigma=0..
+vszip.Bilateral PBFICnum=..256 algorithm=0..2 sigmaR=0.. sigmaS=0..8192
+vszip.BilateralDither flat=0..1 radius=2..16384 subspl=0..4096 thr=0..65535 wmin=0..65535
+vszip.BM3D block_step=1..8 bm_range=0.. ps_num=1..8 ps_range=0.. radius=0..16 sigma=0..
+vszip.Checkmate thr=0..255 tmax=1..255 tthr2=0..
+vszip.CLAHE tiles=1..
+vszip.ColorMap color=0..21
+vszip.CombMask mthresh=0..255
+vszip.CombMaskMT thY1=0..255 thY2=0..255
+vszip.Compress codec=0|1 dc_prec=0..3 qscale=1..31
+vszip.Deband angle_boost=0..65535 grain=0..127 max_angle=0..1 random_algo_grain=0..2 random_algo_ref=0..2 random_param_grain=0..255 random_param_ref=0..255 range=0..255 sample_mode=1..7 thr=0..255 thr1=0..255 thr2=0..255
+vszip.EEDI3 alpha=0..1 beta=0..1 field=0|1|2|3 gamma=0.. mdis=1..40 nrad=0..3 vcheck=0|1|2|3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vszip.EEDI3H alpha=0..1 beta=0..1 field=0|1|2|3 gamma=0.. mdis=1..40 nrad=0..3 vcheck=0|1|2|3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vszip.MosquitoNR radius=1..2 restore=0..128 strength=0..32
+vszip.NLMeans a=1..64 d=0..16 s=0..8 wmode=0..3 wref=0..
+vszip.PlaneMinMax maxthr=0..1 minthr=0..1
+vszip.Tonemap black_cutoff=0..100 cache_frame=0..1 colorimetric_gamma=0..10 contrast_recovery=0..10 contrast_smoothness=1..32 dst_csp=0..3 dst_max=0..10000 dst_min=0..10000 dst_prim=0..17 dynamic_peak_detection=0..1 exposure=0..10 film_strength=0..2 gamut_expansion=0..1 gamut_mapping=0..9 inverse_tone_mapping=0..1 knee_adaptation=0..1 knee_default=0..1 knee_maximum=0.5..1 knee_minimum=0..0.5 knee_offset=0.5..2 linear_knee=0..1 lut3d_tricubic=0..1 lut_size=2..4096 mastering_clip=0..1 metadata=0..4 percentile=0..100 perceptual_deadzone=0..1 perceptual_strength=0..1 reinhard_contrast=0..1 scene_threshold_high=0..100 scene_threshold_low=0..100 show_clipping=0..1 slope_offset=0..1 slope_tuning=0..10 smoothing_period=0..60 softclip_desat=0..1 softclip_knee=0..1 spline_contrast=0..1.5 tone_mapping_function=0..11 tone_mapping_param=0..10
+vszip.WNNM block_size=1..64 block_step=0.. bm_range=0.. group_size=1..256 ps_num=1..256 ps_range=0.. radius=0..15 sigma=0..
+vszipcl.Bilateral radius=0.. sigma_color=0.. sigma_spatial=0.. tune=1..64
+vszipcl.Deband dither_algo=0..3 grain=0.. iterations=0..32 radius=0.. threshold=0.. tune=1..64
+vszipcl.EEDI3 alpha=0..1 beta=0..1 field=0..3 gamma=0.. mdis=1..40 nrad=0..3 tune=8..256 vcheck=0..3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vszipcl.EEDI3H alpha=0..1 beta=0..1 field=0..3 gamma=0.. mdis=1..40 nrad=0..3 tune=8..256 vcheck=0..3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vszipcl.GaussBlur sigma=0.. tune=1..64
+vszipcl.NLMeans a=1..64 d=0..16 s=0..8 tune=1..64 wmode=0..3 wref=0..
+vszipcu.Bilateral block_x=..1024 block_y=..1024 radius=1..1000000 sigma_color=0.. sigma_spatial=0..
+vszipcu.BM3D block_step=1..8 bm_range=0.. ps_num=1..8 ps_range=0.. radius=0..16 sigma=0..
+vszipcu.BM3Dv2 block_step=1..8 bm_range=0.. ps_num=1..8 ps_range=0.. radius=0..16
+vszipcu.Deband dither_algo=0..3 grain=0.. iterations=0..32 radius=0.. threshold=0..
+vszipcu.DFTTest ftype=0|1|2|3|4 sosize=0..15 ssystem=0|1 swin=0..11 tbsize=1..7 twin=0..11
+vszipcu.EEDI3 alpha=0..1 beta=0..1 field=0..3 gamma=0.. mdis=1..40 nrad=0..3 vcheck=0..3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vszipcu.EEDI3H alpha=0..1 beta=0..1 field=0..3 gamma=0.. mdis=1..40 nrad=0..3 vcheck=0..3 vthresh0=0.. vthresh1=0.. vthresh2=0..
+vszipcu.FGrain grain_radius_std=0.. sigma=0..
+vszipcu.GaussBlur sigma=0..
+vszipcu.NLMeans a=1..64 d=0..16 s=0..8 wmode=0..3 wref=0..
+vszipcu.NNEDI3 etype=0|1 field=0|1|2|3 nns=0..4 nsize=0..6 pscrn=0..4 qual=1|2
+warp.ABlur blur=0.. type=0|1
+warp.ASobel thresh=0..255
+warp.AWarpSharp2 blur=0.. chroma=0|1 depth=-128..127 thresh=0..255 type=0|1
+zit.IT pthreshold=0..100000 threshold=0..100000
+zsmooth.CCD scale=1.. temporal_radius=..10
+zsmooth.Cnr4 radius=1..10 tmode=0..4 wmode=0..3
+zsmooth.DegrainMedian mode=5..
+zsmooth.TemporalMedian radius=1..10
+zsmooth.TemporalSoften radius=1..10 scenechange=-1..254

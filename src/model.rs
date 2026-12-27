@@ -24,7 +24,10 @@ pub struct Field {
     pub min: f64,
     pub max: f64,
     pub step: f64,
+    /// What can be picked. A text field offers them as "value = meaning", and any other text can be typed.
     pub elements: Vec<String>,
+    /// The value to go back to, where known.
+    pub default: Option<String>,
     /// False when Hybrid shows the field without a text of its own.
     pub named: bool,
     /// Where Hybrid's own window has it, if it has it at all.
@@ -32,6 +35,30 @@ pub struct Field {
 }
 
 impl Field {
+    /// How far a slider goes. A text field only has ends when they were given for this; other numbers can be typed there.
+    pub fn slider(&self) -> Option<(f64, f64)> {
+        // Encoders name no end for these; further numbers can still be typed.
+        let (from, to) = match self.name.as_str() {
+            "crf" | "crf_max" | "qp" | "cq" | "global_quality" => (-1.0, 63.0),
+            "aq-strength" => (-1.0, 3.0),
+            "rc-lookahead" => (-1.0, 250.0),
+            "lag-in-frames" => (-1.0, 64.0),
+            "chromaoffset" | "tf_level" | "arnr-type" => (-12.0, 12.0),
+            "arnr-max-frames" | "arnr-maxframes" | "arnr-strength" | "dpb_size" | "tiles" | "tile-rows" | "tile-columns" => (-1.0, 16.0),
+            "b-bias" | "sc_threshold" | "cplxblur" | "drop-threshold" | "denoise-noise-level" | "delay" => (-100.0, 100.0),
+            "noise_reduction" | "static-thresh" => (0.0, 1000.0),
+            _ => (f64::MIN, f64::MAX),
+        };
+        let (min, max) = if self.max > 1000.0 { (self.min.max(from), self.max.min(to)) } else { (self.min, self.max) };
+        let sane = self.kind == Kind::Text && min > f64::MIN && max < f64::MAX || matches!(self.kind, Kind::Int | Kind::Float) && max - min <= 1000.0;
+        (sane && min < max && self.elements.is_empty()).then_some((min, max))
+    }
+
+    /// Digits after the point that its steps need.
+    pub fn decimals(&self) -> usize {
+        if self.kind == Kind::Int { 0 } else { (0..6).find(|d| self.step * 10f64.powi(*d) >= 0.999).unwrap_or(6) as usize }
+    }
+
     pub fn shown(&self) -> bool {
         // Switches of the original's own preview and cut windows, which nobody would see.
         // The last four only prepare something for a button that is not here.
@@ -201,6 +228,7 @@ pub fn parse_fields(dump: &Value, meta: &HashMap<String, Meta>, layout: &HashMap
                 max: v["maximum"].as_f64().unwrap_or(f64::MAX),
                 step: v["stepping"].as_f64().unwrap_or(1.0),
                 elements: strings(&v["elements"]),
+                default: None,
                 name: name.clone(),
             }
         })
