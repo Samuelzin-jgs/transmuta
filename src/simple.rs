@@ -59,8 +59,10 @@ const PAL: [&str; 2] = ["259:311", "865:779"];
 /// The picture and the full frame with the borders of the signal. The full PAL line has 1135 samples; codecs need an even width.
 const FSC: [[(u32, u32); 2]; 2] = [[(760, 488), (910, 526)], [(928, 576), (1136, 626)]];
 
-/// Sizes and pixel shapes for a source at 4fsc, first as 4:3 and then as 16:9. None for any other video, known by its pixels or its frame.
-fn fsc((w, h): (i64, i64), pixel: f64, crop: (f64, f64)) -> Option<[[(u32, u32, &'static str); 4]; 2]> {
+type Shape = (&'static str, [(u32, u32, &'static str); 5]);
+
+/// Sizes and pixel shapes for a source at 4fsc, its own kind of frame first. None for any other video, known by its pixels or its frame.
+fn fsc((w, h): (i64, i64), pixel: f64, crop: (f64, f64)) -> Option<[Shape; 4]> {
     let value = |par: &str| par.split_once(':').map_or(1.0, |(a, b)| a.parse::<f64>().unwrap() / b.parse::<f64>().unwrap());
     let near = |par: &str| (value(par) / pixel - 1.0).abs() < 0.004;
     let pal = if NTSC.into_iter().any(near) || (matches!(w, 760 | 910) && (480..=528).contains(&h)) {
@@ -70,16 +72,22 @@ fn fsc((w, h): (i64, i64), pixel: f64, crop: (f64, f64)) -> Option<[[(u32, u32, 
     } else {
         return None;
     };
-    let ratio = |(w, h): (u32, u32)| w as f64 / h as f64;
-    let [picture, full] = FSC[pal as usize];
-    let base = if (crop.0 / crop.1 - ratio(full)).abs() < (crop.0 / crop.1 - ratio(picture)).abs() { full } else { picture };
-    Some(if pal { PAL } else { NTSC }.map(|par| {
-        let exact = ratio(base) * value(par);
-        // 1440 and 1920, not 1434 and 1912.
-        let shape = [4.0 / 3.0, 16.0 / 9.0].into_iter().find(|s| (s / exact - 1.0).abs() < 0.01).unwrap_or(exact);
-        let up = |h: u32| ((h as f64 * shape / 2.0).round() as u32 * 2, h, "1:1");
-        [(base.0, base.1, par), up(720), up(1080), up(2160)]
-    }))
+    let shape = |name, (w, h): (u32, u32), par| {
+        let square = |to: u32| ((to as f64 * w as f64 / h as f64 * value(par) / 2.0).round() as u32 * 2, to, "1:1");
+        (name, [(w, h, par), square(h), square(720), square(1080), square(2160)])
+    };
+    let ([picture, full], [normal, wide]) = (FSC[pal as usize], if pal { PAL } else { NTSC });
+    let mut all = [
+        shape("4fsc full frame, normal", full, normal),
+        shape("4fsc full frame, wide", full, wide),
+        shape("4fsc picture only, normal", picture, normal),
+        shape("4fsc picture only, wide", picture, wide),
+    ];
+    let far = |(w, h): (u32, u32)| (crop.0 / crop.1 - w as f64 / h as f64).abs();
+    if far(picture) < far(full) {
+        all.rotate_left(2);
+    }
+    Some(all)
 }
 
 /// Proportions on screen before and after, when a forced pixel shape changes them visibly.
@@ -672,13 +680,14 @@ impl App {
                 });
             }
             ui.add_space(4.0);
-            for (name, sizes) in ["4fsc normal (4:3)", "4fsc wide (16:9)"].into_iter().zip(fsc(size, pixel, crop).into_iter().flatten()) {
+            for (name, sizes) in fsc(size, pixel, crop).into_iter().flatten() {
                 ui.add_space(4.0);
-                ui.label(name).on_hover_text("For tapes captured with vhs-decode. The first size keeps their pixel shape (PAR).\nThe others are enlarged with square pixels, PAR 1:1, in the right proportions.");
+                ui.label(name).on_hover_text("For tapes captured with vhs-decode. The first size keeps their pixel shape (PAR).\nThe others have square pixels, PAR 1:1, and exactly the same proportions.");
                 ui.horizontal_wrapped(|ui| {
                     for (w, h, par) in sizes {
                         let to = [w.to_string(), h.to_string(), par.into(), "false".into()];
-                        if ui.add(egui::Button::new(format!("{w} x {h}")).selected(now == to)).on_hover_text(format!("PAR {par}")).clicked() {
+                        let text = if par == "1:1" { format!("{w} x {h}") } else { format!("{w} x {h} (PAR {par})") };
+                        if ui.add(egui::Button::new(text).selected(now == to)).clicked() {
                             new = Some(to);
                         }
                     }
@@ -805,16 +814,18 @@ mod tests {
         assert!(stretch(tape, ntsc, &to(1920, 1080, "1:1")).is_some());
         // The full frame is wider than 4:3.
         assert!(stretch(full, ntsc, &to(1440, 1080, "1:1")).is_some());
-        let [normal, wide] = fsc((760, 488), 0.852, tape).unwrap();
-        assert_eq!(normal, [(760, 488, "352:413"), (960, 720, "1:1"), (1440, 1080, "1:1"), (2880, 2160, "1:1")]);
-        assert_eq!((wide[0], wide[2]), ((760, 488, "25:22"), (1920, 1080, "1:1")));
-        let [normal, wide] = fsc((910, 526), ntsc, full).unwrap();
-        assert_eq!((normal[2], wide[2]), ((1592, 1080, "1:1"), (2124, 1080, "1:1")));
+        let sizes = |all: [Shape; 4]| all.map(|s| s.1);
+        let [normal, wide, whole, _] = sizes(fsc((760, 488), 0.852, tape).unwrap());
+        assert_eq!(normal, [(760, 488, "352:413"), (648, 488, "1:1"), (956, 720, "1:1"), (1434, 1080, "1:1"), (2868, 2160, "1:1")]);
+        assert_eq!((wide[0], wide[3], whole[0]), ((760, 488, "25:22"), (1912, 1080, "1:1"), (910, 526, "352:413")));
+        let [normal, wide, ..] = sizes(fsc((910, 526), ntsc, full).unwrap());
+        assert_eq!(normal, [(910, 526, "352:413"), (776, 526, "1:1"), (1062, 720, "1:1"), (1592, 1080, "1:1"), (3184, 2160, "1:1")]);
+        assert_eq!((wide[1], wide[3]), ((1034, 526, "1:1"), (2124, 1080, "1:1")));
         for (w, h, par) in normal {
             assert_eq!(stretch(full, ntsc, &to(w, h, par)), None);
         }
-        assert_eq!(fsc((910, 526), ntsc, tape).unwrap()[0][0], (760, 488, "352:413"));
-        assert_eq!(fsc((1135, 626), 1.0, (1135.0, 626.0)).unwrap()[0][0], (1136, 626, "259:311"));
+        assert_eq!(sizes(fsc((910, 526), ntsc, tape).unwrap())[0][0], (760, 488, "352:413"));
+        assert_eq!(sizes(fsc((1135, 626), 1.0, (1135.0, 626.0)).unwrap())[0][0], (1136, 626, "259:311"));
         for (size, par) in [((720, 480), 8.0 / 9.0), ((720, 576), 16.0 / 15.0), ((720, 576), 12.0 / 11.0), ((1920, 1080), 1.0), ((640, 480), 1.0)] {
             assert_eq!(fsc(size, par, (size.0 as f64, size.1 as f64)), None);
         }

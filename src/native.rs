@@ -653,6 +653,11 @@ impl Native {
         self.get(model, name).parse().unwrap_or(0)
     }
 
+    /// Pixels taken off a side. Colour is stored for every second pixel, so odd numbers do not work.
+    fn crop(&self, side: &str) -> i64 {
+        self.number(FILTER, side) & !1
+    }
+
     fn put(&mut self, model: &str, name: &str, value: &str) {
         if let Some(f) = self.models.get_mut(model).and_then(|l| l.iter_mut().find(|f| f.name == name)) {
             f.value = value.into();
@@ -1145,13 +1150,13 @@ impl Native {
     /// Frame size and pixel shape of the result.
     fn shape(&self, m: &Media) -> Res<(i64, i64, (i64, i64))> {
         let side = |n: &str| self.number(FILTER, n);
-        let crop = (m.video.width - side("cropLeft") - side("cropRight"), m.video.height - side("cropTop") - side("cropBottom"));
+        let crop = (m.video.width - self.crop("cropLeft") - self.crop("cropRight"), m.video.height - self.crop("cropTop") - self.crop("cropBottom"));
         if crop.0 < 2 || crop.1 < 2 {
             return Err("The crop leaves nothing of the picture".into());
         }
         let size = |n: &str| match self.get(FILTER, n) {
             "" => Ok(None),
-            t => t.parse::<i64>().ok().filter(|n| (16..=16384).contains(n)).map(Some).ok_or(format!("Invalid size: {t}")),
+            t => t.parse::<i64>().ok().filter(|n| (16..=16384).contains(n)).map(|n| Some(n & !1)).ok_or(format!("Invalid size: {t}")),
         };
         let par = (side("inputParW"), side("inputParH"));
         let (w, h, mut par) = geometry(crop, par, size("resizeWidth")?, size("resizeHeight")?, self.on(FILTER, "squarePixels"));
@@ -1235,7 +1240,7 @@ impl Native {
         }
 
         let mut chain: Vec<(i64, String)> = vec![];
-        let sides = ["cropLeft", "cropRight", "cropTop", "cropBottom"].map(|n| self.number(FILTER, n));
+        let sides = ["cropLeft", "cropRight", "cropTop", "cropBottom"].map(|n| self.crop(n));
         if sides != [0; 4] {
             chain.push((50, format!("clip = core.std.Crop(clip, {}, {}, {}, {})", sides[0], sides[1], sides[2], sides[3])));
         }
@@ -1798,11 +1803,11 @@ mod tests {
         let v = n.media.as_ref().unwrap().video.clone();
         assert_eq!((v.par, v.scan, n.get(FILTER, "vsUseQTGMC")), ((213, 250), "tff", "true"));
         // Near the end, so that reading ahead has to stop there; then one far back; then with another script.
-        for (frame, crop) in [(57, "0"), (58, "0"), (59, "0"), (3, "0"), (3, "8")] {
+        for (frame, crop) in [(57, "0"), (58, "0"), (59, "0"), (3, "0"), (3, "8"), (3, "9")] {
             n.set(FILTER, "cropTop", crop).unwrap();
             n.preview(frame, 1, 0).unwrap();
             let (before, after) = rx.try_iter().find_map(|m| if let Msg::Preview { before, after, .. } = m { Some((before, after)) } else { None }).unwrap();
-            assert_eq!((before.resolution(), after.resolution()), ([720, 480], [720, 480 - crop.parse::<usize>().unwrap()]));
+            assert_eq!((before.resolution(), after.resolution()), ([720, 480], [720, 480 - crop.parse::<usize>().unwrap() / 2 * 2]));
         }
         n.set(FILTER, "cropTop", "0").unwrap();
         // The preview shows the new shape of the result, and the file's own for the original.
