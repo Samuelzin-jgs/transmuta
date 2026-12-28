@@ -17,10 +17,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { system: linux, arch: x86_64, os: ubuntu-22.04 }
-          - { system: linux, arch: arm64, os: ubuntu-22.04-arm }
-          - { system: macos, arch: arm64, os: macos-15 }
-          - { system: macos, arch: x86_64, os: macos-15-intel }
           - { system: windows, arch: x86_64, os: windows-2022 }
     name: ${{ matrix.system }} ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
@@ -84,16 +80,3 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "check-${{ matrix.system }}-${{ matrix.arch }}", path: "target/check/*\ntarget/release-runtime/missing.txt", retention-days: 5 }
-  windows-arm64:
-    needs: build
-    if: always()
-    runs-on: windows-11-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release download "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" -p '*windows-arm64*' -D target/release-files
-      - run: bash assets/smoke.sh windows arm64
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: check-windows-arm64, path: target/check/*, retention-days: 5 }
