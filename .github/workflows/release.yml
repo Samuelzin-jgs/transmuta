@@ -20,7 +20,6 @@ jobs:
           - { system: linux, arch: x86_64, os: ubuntu-22.04 }
           - { system: linux, arch: arm64, os: ubuntu-22.04-arm }
           - { system: macos, arch: arm64, os: macos-15 }
-          - { system: macos, arch: x86_64, os: macos-15-intel }
           - { system: windows, arch: x86_64, os: windows-2022 }
     name: ${{ matrix.system }} ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
@@ -34,8 +33,7 @@ jobs:
           pip install -q meson ninja cmake ${{ matrix.system == 'linux' && 'patchelf' || '' }}
           case ${{ matrix.system }} in
           linux) sudo apt-get update -q; sudo apt-get install -yq pkg-config nasm libfftw3-dev libgtk-3-dev libxkbcommon-dev xvfb x11-apps imagemagick libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libass-dev ocl-icd-opencl-dev opencl-headers ;;
-          # Homebrew has no ready packages for Intel any more and would build for half an hour.
-          macos) [ ${{ matrix.arch }} = x86_64 ] || brew install -q nasm libass ;;
+          macos) brew install -q nasm libass ;;
           windows) choco install -y --no-progress nasm innosetup pkgconfiglite | tail -3; rustup target add aarch64-pc-windows-msvc ;;
           esac
       - uses: actions/cache/restore@v4
