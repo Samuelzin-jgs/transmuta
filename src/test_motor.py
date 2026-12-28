@@ -49,7 +49,7 @@ for key, f in about.items():
         assert set(args) | set(f["main"]) <= names, (key, args)
         for p in filters[key]["params"]:
             if "range" in p and p["name"] in args:
-                assert p["range"][0] <= float(args[p["name"]]) <= p["range"][1], (key, p, args)
+                assert all(p["range"][0] <= float(n) <= p["range"][1] for n in args[p["name"]].strip("()").split(",")), (key, p, args)
         if key != "QTGMC":
             source = core.std.SetFieldBased(noise, 2) if filters[key]["tab"] == "Deinterlacing" else noise
             motor.apply(source, key, dict(args)).get_frame(3)
@@ -125,5 +125,9 @@ for fps, want in (("50", 50), ("30000/1001", 30000 / 1001), ("23.976", 24000 / 1
 one = core.std.BlankClip(format=vs.YUV420P8, width=32, height=32, length=1, color=(90, 120, 140))
 dot = lambda **a: tuple(motor.apply(one, "Tweak", a).get_frame(0)[n][5, 5] for n in range(3))
 assert (dot(), dot(brightness="10"), dot(saturation="2"), dot(hue="180")) == ((90, 120, 140), (112, 120, 140), (90, 112, 152), (90, 136, 116))
+
+# One number stands for both of a pair, as the sliders write it.
+pair = lambda q: motor.apply(noisy, "vsdenoise.deblock_qed", {"quant": q})
+assert far(pair("40"), pair("(40, 40)")) == 0 < far(pair("40"), pair("(24, 26)"))
 
 print("ok")

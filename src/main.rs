@@ -1513,7 +1513,7 @@ fn slide(ui: &mut Ui, key: &str, f: &Field, edits: &mut HashMap<String, String>,
     let raw = ui.make_persistent_id((key, "raw"));
     let held = ui.input(|i| i.pointer.primary_down());
     let exact = ui.data(|d| d.get_temp::<f64>(raw)).filter(|_| held);
-    let mut n = exact.or(now.clone().ok()).unwrap_or(min).clamp(min, max);
+    let mut n = exact.or(now.clone().ok()).unwrap_or(0.0).clamp(min, max);
     let r = ui
         .scope(|ui| {
             ui.spacing_mut().slider_width = width;

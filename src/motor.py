@@ -336,7 +336,7 @@ def explain(filters):
             name = p["name"]
             found = known.get(f"{function}.{name}".lower()) or known.get(name) or known.get(name.rpartition("__")[2])
             doc = re.sub(r"^Type: \S+\s*", "", p["tip"])
-            p["label"], p["tip"] = (found[0], f"{found[1]}\n{doc}".strip()) if found else (name.replace("__", ": ").replace("_", " "), doc)
+            p["label"], p["tip"] = (found[0], f"{found[1]}\n{doc}".strip()) if found else (name[:1].upper() + name[1:].replace("__", ": ").replace("_", " "), doc)
 
 
 ON_OFF = re.compile(r"""(?x)chroma|scalep|hp|prefer_props|fulls?|fulld|tffd?|use_shared_memory|zmean|ucubic|cost3|show|constant|autogamma|autolevel|norow|d[hw]
@@ -346,7 +346,9 @@ ON_OFF = re.compile(r"""(?x)chroma|scalep|hp|prefer_props|fulls?|fulld|tffd?|use
     |modify_duration|extend|inverse_tone_mapping|gamut_expansion|dynamic_peak_detection|debug|scale|luma|stabilize|mask_first_plane|metric|contra""")
 # Upper ends for what has none: they only say how far the slider goes, any number can be typed.
 GUESS = [(re.compile(p), r) for p, r in (
-    (r"fps\w*|format|frames?|first|last|[xywh]|src_\w+|width|height|left|right|top|bottom|border_\w|sar|dar|\w*lap_?\w*file|frame_\w+|total\w*|lut3d_size", None),
+    (r"src_(left|top)", (-50, 50)), (r"left|right|top|bottom|border_\w", (0, 400)), (r"(src_|frame_)?(width|height)|w|h", (0, 4096)), (r"src_m(ax|in)", (0, 10000)),
+    (r"[xy]", (0, 1000)), (r"[sd]ar", (0.5, 3)), (r"fps", (1, 240)), (r"min|max|m(in|ax)_(in|out)|v[01]|sense", (0, 255)), (r"mdiff", (0, 20)), (r"\w+_damping", (3, 6)),
+    (r"fps\w+|format|frames?|first|last|\w*lap_?\w*file|total\w*|lut3d_size", None),
     (r"device\w*|gpu_id", (0, 3)), (r"num_streams|gpu_thread", (1, 8)), (r"\w*threads|ncpu", (0, 32)),
     (r"opt", (0, 4)), (r"range(_in)?", (0, 1)), (r"noise_restore", (0, 1)), (r"mode", (0, 24)), (r"seed", (0, 1000)),
     (r"thscd1", (0, 400)), (r"thscd2", (0, 100)), (r"thsad\w*", (0, 1500)), (r"tr", (0, 6)),
@@ -362,6 +364,14 @@ QTGMC_RANGE = {
     "prefilter__sc_threshold": (0, 1), "prefilter__limit": (0, 20), "prefilter__strength": (0, 5), "analyze__force_tr": (0, 6), "denoise__tr": (0, 6), "sharpen__strength": (0, 2),
     "sharpen__offset": (0, 2), "sharpen__thin": (0, 1), "back_blend__scale": (0, 8), "sharpen_limit__radius": (0, 5), "sharpen_limit__clamp": (0, 20),
     "motion_blur__fps_divisor": (1, 8),
+}
+
+
+# What a name alone does not tell. A pair of numbers takes one number for both.
+OWN_RANGE = {
+    "vsdenoise.deblock_qed": {"quant": [0, 60, 1], "alpha": [-20, 20, 1], "beta": [-20, 20, 1]}, "vsdeinterlace.vfm": {"y": [0, 100, 1]}, "neo_smo.F3kdb": {"y": [0, 64, 0.5]},
+    "neo_smo.DegrainMedian": {"limit": [0, 50, 0.5]}, "zsmooth.DegrainMedian": {"limit": [0, 50, 0.5]},
+    "lghost.LGhost": {"shift": [-100, 100, 1], "intensity": [-127, 127, 1]},
 }
 
 
@@ -392,6 +402,8 @@ def choices():
         "blksize": ["8", "16", "32", "64"],
         "blockx": ["4", "8", "16", "32", "64"],
         "blocky": ["4", "8", "16", "32", "64"],
+        "channels": ["auto", "YUV", "Y", "UV", "RGB"],
+        "profile": ["fast", "lc = low complexity", "np = normal", "high", "vn = very noisy"],
     }
     for n in ("matrix", "transfer", "primaries", "chromaloc"):
         out[n + "_in"], out[n + "_in_s"] = out[n], out[n + "_s"]
@@ -409,10 +421,13 @@ def friendly(filters):
             of, name = p.pop("of", ""), p["name"].rpartition("__")[2]
             if p["type"] != "text":
                 continue
+            if name in OWN_RANGE.get(f["key"], {}):
+                p["range"] = OWN_RANGE[f["key"]][name]
+                continue
             ends, listed = table.get(name, ([None, None], False))
             array, of = of.endswith("[]"), of.removesuffix("[]")
             whole = of == "int"
-            if name in picks and (of == "data") == (name.endswith("_s") or name in ("dither_type", "resample_filter_uv", "filter")) and not (name == "matrix" and listed):
+            if name in picks and (of == "data") == (name.endswith("_s") or name in ("dither_type", "resample_filter_uv", "filter", "channels", "profile")) and not (name == "matrix" and listed):
                 p["values"] = picks[name]
             elif of == "bool":
                 p["values"] = ["true = on", "false = off"]
@@ -433,6 +448,9 @@ def friendly(filters):
                     default = None
                 low, high = ends
                 guess = next((r for pattern, r in GUESS if pattern.fullmatch(name)), ())
+                if name == "h" and not whole:
+                    # The strength of non-local means, not a height.
+                    guess = (0, 20)
                 if not plugin and default and guess and not guess[1] / 100 <= default <= guess[1]:
                     guess = ()
                 if guess and guess[0] == 0 and default and default > 0:
@@ -454,7 +472,7 @@ def friendly(filters):
                 if whole and high - low <= 8 and re.fullmatch("(?i).*(mode|type|algo|method|function|csp).*", name):
                     p["values"] = [str(n) for n in range(int(low), int(high) + 1)]
                 elif low < high:
-                    p["range"] = [low, high, 1 if whole else min(1, 10.0 ** math.floor(math.log10(min((high - low) / 100, abs(default or high) / 5))))]
+                    p["range"] = [low, high, 1 if whole else 0.25 if name in ("src_left", "src_top") else min(1, 10.0 ** math.floor(math.log10(min((high - low) / 100, abs(default or high) / 5))))]
 
 
 def enum_of(annotation):
@@ -523,7 +541,7 @@ def describe():
     for key, (_, tab, tip, params) in OWN.items():
         out.append({"key": key, "tab": tab, "tip": tip, "params": [
             {"name": name, "tip": text, "default": default, "type": "text", "values": [], "required": False}
-            | ({"range": takes} if takes and not isinstance(takes[0], str) else {"values": takes, "type": "enum" if takes else "text"})
+            | ({"range": takes} if not isinstance(takes[0], str) else {"values": list(takes), "type": "text" if isinstance(takes, tuple) else "enum"})
             for name, default, takes, text in params]})
     for module, tab in SETS.items():
         m = __import__(module)
@@ -884,7 +902,7 @@ def tweak(clip, brightness=0, contrast=1.0, gamma=1.0, saturation=1.0, hue=0):
     return core.std.ShufflePlanes([luma, turned(c, s), turned(-s, c)], [0, 0, 0], vs.YUV, clip)
 
 
-# Filters made here: function, kind, what it does, and its parameters (name, default, range or choices, what it does).
+# Filters made here: function, kind, what it does, and its parameters (name, default, range or choices, what it does). Choices as a tuple allow others.
 OWN = {
     "YCDelay": (yc_delay, "Colour", "Moves the colour against the picture, as needed for tapes whose colour comes late (chroma shift). The luma is not touched.", [
         ("horizontal", "0", [-16, 16, 0.25], "In pixels of the picture, fractions too. Above 0 the colour goes right, below 0 left."),
@@ -910,7 +928,7 @@ OWN = {
         ("method", "daa", ["daa", "santiag"], "daa keeps more detail. santiag is stronger and a little softer."),
         ("passes", "1", [1, 4, 1], "How many times it is applied.")]),
     "FrameRate": (frame_rate, "Frames and subtitles", "Changes the frame rate by making new frames in between, so that movement stays smooth. The duration stays the same.", [
-        ("fps", "60", [], "The new frame rate. Example: 60, 25 or 30000/1001"),
+        ("fps", "60", ("24000/1001 = 23.976", "24", "25", "30000/1001 = 29.97", "30", "48", "50", "60000/1001 = 59.94", "60", "120"), "The new frame rate. Others can be typed."),
         ("method", "flow", ["flow", "blocks"], "flow: smoother. blocks: rougher, but thin things tear less.")]),
     "Tweak": (tweak, "Colour", "Sets brightness, contrast, gamma, saturation and hue.", [
         ("brightness", "0", [-50, 50, 1], "Above 0 lighter, below 0 darker."),
@@ -960,6 +978,9 @@ def call(key, clip, args, gpu):
     if space in SETS:
         f = getattr(__import__(space), name)
         enums(f, args)
+        for p in params_of(inspect.unwrap(f)):
+            if isinstance(p.default, tuple) and isinstance(args.get(p.name), (int, float)):
+                args[p.name] = (args[p.name],) * len(p.default)
         if name == "fine_sharp" and "cstr" not in args:
             # Its own way to choose this needs a Python package that is not in the runtime. The same table, with straight lines.
             table = [(0, 0), (0.5, 0.1), (1, 0.6), (2, 0.9), (2.5, 1), (3, 1.1), (3.5, 1.15), (4, 1.2), (8, 1.249), (255, 1.5)]

@@ -22,7 +22,7 @@
     ["Stabilize", {"about": "Calms the shake of a handheld camera and the weave of scanned film.", "main": ["smoothness", "max_move", "zoom"], "presets": [["Light", {"smoothness": "0.7"}], ["Medium", {"smoothness": "1.5"}], ["Strong", {"smoothness": "4", "max_move": "40", "zoom": "1.05"}]]}],
     ["descratch.DeScratch", {"about": "Removes long vertical scratches of old films.", "main": ["mindif", "maxwidth", "minlen"], "presets": [["Light", {"mindif": "8"}], ["Medium", {"mindif": "5"}], ["Strong", {"mindif": "3", "maxwidth": "5"}]]}],
     ["rdfl.ReduceFlicker", {"about": "Calms brightness that flickers from frame to frame.", "main": ["strength", "aggressive"], "presets": [["Light", {"strength": "1"}], ["Medium", {"strength": "2"}], ["Strong", {"strength": "3", "aggressive": "1"}]]}],
-    ["Tweak", {"about": "Brightness, contrast, gamma, saturation and hue.", "main": ["brightness", "contrast", "gamma", "saturation"], "presets": []}],
+    ["Tweak", {"about": "Brightness, contrast, gamma, saturation and hue.", "main": ["brightness", "contrast", "saturation", "hue", "gamma"], "presets": []}],
     ["Antialias", {"about": "Smooths stair steps on slanted lines.", "main": ["method", "passes"], "presets": []}],
     ["FrameRate", {"about": "Makes new frames in between, for example 25 to 50 or 30000/1001. The duration stays the same.", "main": ["fps", "method"], "presets": [["50", {"fps": "50"}], ["59.94", {"fps": "60000/1001"}], ["60", {"fps": "60"}]]}],
     ["cas.CAS", {"about": "Sharpens evenly without harsh outlines. A good first choice.", "main": ["sharpness"], "presets": [["Light", {"sharpness": "0.2"}], ["Medium", {"sharpness": "0.5"}], ["Strong", {"sharpness": "0.9"}]]}],

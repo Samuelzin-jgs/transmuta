@@ -101,6 +101,9 @@ fn parse_help(help: &str) -> (Vec<Opt>, Vec<String>) {
     (opts, pix)
 }
 
+const FPS: &[&str] = &["24000/1001 = 23.976", "24", "25", "30000/1001 = 29.97", "30", "50", "60000/1001 = 59.94", "60"];
+const BITRATES: &[&str] = &["96k", "128k", "160k", "192k", "256k", "320k", "448k", "640k"];
+
 /// Collects fields in reading order, one per line.
 #[derive(Default)]
 struct Page {
@@ -137,6 +140,18 @@ impl Page {
     }
     fn text(&mut self, name: &str, label: &str, value: &str, tip: &str) {
         self.add(Kind::Text, name, label, value, tip);
+    }
+    /// Text with a slider for the usual numbers.
+    fn slide(&mut self, name: &str, label: &str, value: &str, range: (f64, f64, f64), tip: &str) {
+        let f = self.add(Kind::Text, name, label, value, tip);
+        (f.min, f.max, f.step) = range;
+        f.default = Some(value.into());
+    }
+    /// Text with the usual values to pick from.
+    fn pick(&mut self, name: &str, label: &str, values: &[&str], value: &str, tip: &str) {
+        let f = self.add(Kind::Text, name, label, value, tip);
+        f.elements = values.iter().map(|v| v.to_string()).collect();
+        f.default = Some(value.into());
     }
     fn flag(&mut self, name: &str, label: &str, on: bool, tip: &str) {
         self.add(Kind::Bool, name, label, &on.to_string(), tip);
@@ -682,11 +697,11 @@ impl Native {
         p.at(&SIZE, "croppingGroupBox");
         p.flag("autoCrop", "Find black borders", false, "Looks for black borders at several points of the video and fills in the four values.");
         for (n, l) in [("cropLeft", "Left"), ("cropTop", "Top"), ("cropRight", "Right"), ("cropBottom", "Bottom")] {
-            p.number(n, l, 0, (0, 16000), "Pixels to cut from this side.");
+            p.number(n, l, 0, (0, 2000), "Pixels to cut from this side.");
         }
         p.at(&SIZE, "resizeGroupBox");
-        p.text("resizeWidth", "Width", "", "Empty: unchanged, or follows the height.");
-        p.text("resizeHeight", "Height", "", "Empty: unchanged, or follows the width.");
+        p.slide("resizeWidth", "Width", "", (16.0, 4096.0, 2.0), "Empty: unchanged, or follows the height.");
+        p.slide("resizeHeight", "Height", "", (16.0, 4096.0, 2.0), "Empty: unchanged, or follows the width.");
         p.list("resizeKernel", "Method", &["Spline36", "Spline64", "Lanczos", "Bicubic", "Bilinear", "Point"], "Spline36", "");
         p.flag("squarePixels", "Convert to square pixels", false, "Resizes so that the PAR of the output is 1:1.");
         p.at(&SIZE, "expandGroupBox");
@@ -701,8 +716,8 @@ impl Native {
         const TIME: [&str; 2] = ["Filtering", "Time"];
         p.at(&TIME, "");
         p.text("cuts", "Keep only frames", "", "Ranges of frame numbers of the source, for example 0-999; 5000-7500. Empty: everything. The buttons under the preview fill this in.");
-        p.text("assumeFps", "Treat as (fps)", "", "Changes only the speed, without adding or dropping frames. The audio does not follow. Example: 25 or 24000/1001");
-        p.text("changeFps", "Convert to (fps)", "", "Repeats or drops frames and keeps the duration. Example: 30000/1001");
+        p.pick("assumeFps", "Treat as (fps)", FPS, "", "Changes only the speed, without adding or dropping frames. The audio does not follow. Example: 25 or 24000/1001");
+        p.pick("changeFps", "Convert to (fps)", FPS, "", "Repeats or drops frames and keeps the duration. Example: 30000/1001");
         p.at(&["Filtering"], "");
         p.flag("filtersOn", "Use the filters", true, "Turns all filters off and on again at once, deinterlacing too. Their settings stay. Size, crop and cuts still apply.");
         p.at(&["Filtering", "FFmpeg"], "");
@@ -759,17 +774,17 @@ impl Native {
         let codecs: Vec<&str> = AUDIO_CODECS.iter().filter(has).copied().collect();
         p.at(&["Audio"], "General ");
         p.list("codecAll", "Codec for convert all", &codecs[1..], "aac", "");
-        p.text("bitrateAll", "Bit rate for convert all", "192k", "Example: 192k. Does not apply to FLAC, ALAC and PCM.");
+        p.pick("bitrateAll", "Bit rate for convert all", BITRATES, "192k", "Example: 192k. Does not apply to FLAC, ALAC and PCM.");
         p.text("audioInput", "Extra files", "", "Paths of other audio files, separated by semicolons.");
         for (i, t) in self.all_tracks(AUDIO).iter().enumerate() {
             let n = |s: &str| format!("a{i}.{s}");
             p.at(&["Audio"], &format!("Track {} ({})", i + 1, t.about));
             p.flag(&n("use"), "Use", true, "");
             p.list(&n("codec"), "Codec", &codecs, "copy", "Applies when Audio is \"custom\". copy: does not convert.");
-            p.text(&n("bitrate"), "Bit rate", "", "Example: 192k");
-            p.text(&n("channels"), "Channels", "", "Example: 2");
-            p.text(&n("rate"), "Sample rate", "", "Example: 48000");
-            p.text(&n("gain"), "Gain (dB)", "", "Example: 3 or -2.5");
+            p.pick(&n("bitrate"), "Bit rate", BITRATES, "", "Example: 192k");
+            p.pick(&n("channels"), "Channels", &["1 = mono", "2 = stereo", "6 = 5.1", "8 = 7.1"], "", "Example: 2");
+            p.pick(&n("rate"), "Sample rate", &["32000", "44100", "48000", "96000"], "", "Example: 48000");
+            p.slide(&n("gain"), "Gain (dB)", "", (-30.0, 30.0, 0.5), "Example: 3 or -2.5");
             p.list(&n("sides"), "Channels to use", &["both", "left", "right"], "both", "For a tape with a dead or bad channel: the good one goes to both sides.");
             p.list(&n("hum"), "Remove hum (Hz)", &["off", "50", "60"], "off", "The hum of the mains and its overtones. 60 in the Americas, 50 in Europe.");
             p.flag(&n("rumble"), "Remove rumble", false, "Cuts what is below 70 Hz: motors, wind, touching the microphone.");
@@ -777,9 +792,9 @@ impl Native {
             p.flag(&n("clicks"), "Remove clicks", false, "Short clicks and crackle.");
             p.flag(&n("clipping"), "Repair clipping", false, "Rebuilds peaks that were cut off by recording too loud.");
             p.flag(&n("normalize"), "Normalise volume", false, "loudnorm, EBU R128");
-            p.text(&n("tempo"), "Speed", "", "Changes the duration without changing the pitch. Example: 1.04");
+            p.slide(&n("tempo"), "Speed", "", (0.5, 2.0, 0.01), "Changes the duration without changing the pitch. Example: 1.04");
             p.text(&n("filter"), "FFmpeg filters", "", "Example: highpass=f=80");
-            p.text(&n("delay"), "Delay (ms)", "", "Negative: earlier.");
+            p.slide(&n("delay"), "Delay (ms)", "", (-3000.0, 3000.0, 1.0), "Negative: earlier.");
             p.text(&n("lang"), "Language", &t.lang, "Three-letter code, such as por or eng.");
             p.text(&n("title"), "Title", &t.title, "");
             p.flag(&n("default"), "Default track", t.default, "");
@@ -796,7 +811,7 @@ impl Native {
             p.at(&["Subtitle"], &format!("Subtitle {} ({})", i + 1, t.about));
             p.flag(&n("use"), "Use", true, "");
             p.flag(&n("burn"), "Burn into the picture", false, "The subtitle becomes part of the video. Not shown in the preview.");
-            p.text(&n("delay"), "Delay (ms)", "", "Negative: earlier. Does not apply to a burned subtitle.");
+            p.slide(&n("delay"), "Delay (ms)", "", (-3000.0, 3000.0, 1.0), "Negative: earlier. Does not apply to a burned subtitle.");
             p.text(&n("lang"), "Language", &t.lang, "Three-letter code, such as por or eng.");
             p.text(&n("title"), "Title", &t.title, "");
             p.flag(&n("default"), "Default track", t.default, "");
@@ -809,7 +824,7 @@ impl Native {
         let mut p = Page::default();
         p.at(&["Chapter"], "");
         p.text("chapters", "Chapters", "", "Time and name, separated by semicolons. Example: 0:00 Opening; 5:30 Part 2");
-        p.text("every", "Or one every (minutes)", "", "Fills in the list above.");
+        p.slide("every", "Or one every (minutes)", "", (1.0, 60.0, 1.0), "Fills in the list above.");
         self.insert(CHAPTERS, p.done());
 
         let mut p = Page::default();
@@ -865,7 +880,7 @@ impl Native {
         }
         pix.insert(0, "auto".into());
         p.list("pix_fmt", "Pixel format", &pix, "auto", "auto: the closest to the video, without losing bits when the codec allows it.");
-        p.text("b:v", "Bit rate", "", "Example: 5M. Empty: by quality.");
+        p.pick("b:v", "Bit rate", &["1M", "2M", "5M", "8M", "12M", "20M", "35M", "50M", "100M"], "", "Example: 5M. Empty: by quality.");
         if TWO_PASS.contains(&encoder) {
             p.flag("twoPass", "Two passes", false, "Only with a bit rate.");
         }
