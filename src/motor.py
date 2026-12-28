@@ -1077,7 +1077,9 @@ def main():
         print(json.dumps({"frames": out.num_frames, "width": out.width, "height": out.height, "fps": [out.fps.numerator, out.fps.denominator], "format": out.format.name}))
         return
     if mode == "pipe":
-        out.output(sys.stdout.buffer, y4m=True)
+        # One frame per thread ahead, but not gigabytes of them: in 4K that went over the memory limit of the job.
+        size = out.width * out.height * out.format.bytes_per_sample * out.format.num_planes
+        out.output(sys.stdout.buffer, y4m=True, prefetch=min(core.num_threads, max(4, 300_000_000 // size)))
         return
     serve([vs.get_output(1).clip, out])
 
