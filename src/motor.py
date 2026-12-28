@@ -752,6 +752,12 @@ def preset_args(name):
 
 def qtgmc(clip, gpu=False, fps="normal", preset="Slow", **args):
     args = preset_args(preset) | args
+    if gpu:
+        try:
+            core.std.GPUUpload(core.std.BlankClip(width=16, height=16, length=1)).get_frame(0)
+        except vs.Error as e:
+            print(f"No usable graphics card, QTGMC runs on the processor: {e}", file=sys.stderr)
+            gpu = False
     return qtgmc_on_gpu(clip, args, fps) if gpu else run_qtgmc(clip, args, fps)
 
 

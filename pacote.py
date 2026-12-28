@@ -1,8 +1,9 @@
 """Builds the runtime of a release for the system it runs on: Python, VapourSynth, all plugins and FFmpeg.
 
-Usage: python3 pacote.py FOLDER. Needs git, meson, ninja, cmake, a C++ compiler and, for GitHub, GH_TOKEN.
+Usage: python3 pacote.py FOLDER. Needs git, meson, ninja, cmake, patchelf (macOS: delocate), a C++ compiler and, for GitHub, GH_TOKEN.
 A plugin that cannot be had for this system is left out and named at the end; the program offers what is there.
 """
+import ctypes
 import json
 import os
 import pathlib
@@ -26,8 +27,10 @@ PBS = "https://github.com/astral-sh/python-build-standalone/releases/download/20
 TRIPLE = "x86_64-pc-windows-msvc" if WIN else ("aarch64" if ARM else "x86_64") + ("-apple-darwin" if MAC else "-unknown-linux-gnu")
 FFMPEG = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-{}-gpl-8.1.{}"
 # How the archives of releases name this system.
-MINE = re.compile("win.*(x64|x86_64|64)" if WIN else ("macos" if MAC else "linux") + ".*" + ("(arm64|aarch64)" if ARM else "(x64|x86_64)"))
-LIBRARY = ".dll" if WIN else ".dylib" if MAC else ".so"
+MINE = re.compile("win.*(-x64|x86_64)" if WIN else ("macos" if MAC else "linux") + ".*" + ("(arm64|aarch64)" if ARM else "(x64|x86_64)"))
+LIBRARY = (".dll",) if WIN else (".dylib", ".so") if MAC else (".so",)
+# What every Linux desktop has. Other libraries go into the package.
+SYSTEM = re.compile(r"(linux-vdso|ld-linux.*|lib(c|m|mvec|dl|pthread|rt|util|z|stdc\+\+|gcc_s|cuda|expat|glib-2\.0))\.so")
 
 
 def run(*args, **more):
@@ -92,7 +95,7 @@ def environment():
     text = (there / "pkgconfig/vapoursynth.pc").read_text(encoding="utf-8")
     (TMP / "vapoursynth.pc").write_text(text.replace("prefix=${pcfiledir}/..", f"prefix={there.as_posix()}\nlibdir=${{prefix}}"), encoding="utf-8")
     paths = [str(TMP), os.environ.get("PKG_CONFIG_PATH", "")]
-    return os.environ | {"PKG_CONFIG_PATH": os.pathsep.join(p for p in paths if p), "CXXFLAGS": f'{os.environ.get("CXXFLAGS", "")} -I{PACKAGES / "vapoursynth/include"}'.strip()}
+    return os.environ | {"PKG_CONFIG_PATH": os.pathsep.join(p for p in paths if p), "CXXFLAGS": f'{os.environ.get("CXXFLAGS", "")} -I{PACKAGES / "vapoursynth/include"}{"" if WIN else " -Wno-narrowing"}'.strip()}
 
 
 def build(repo, ref):
@@ -105,19 +108,22 @@ def build(repo, ref):
         run("meson", "compile", "-C", "b", cwd=at)
     else:
         extra = []
+        if WIN and repo == "pinterf/RemoveDirt":  # It refuses Visual Studio only because it has a project file for it.
+            text = (at / "CMakeLists.txt").read_text(encoding="utf-8")
+            (at / "CMakeLists.txt").write_text(text.replace('MESSAGE(FATAL_ERROR "Please use', 'MESSAGE(STATUS "Please use'), encoding="utf-8")
         if repo == "TianZerL/Anime4KCPP":
             # Newer versions of stb do not have the file it needs. Neither OpenMP nor OpenCL may be there on the user's system.
             run("git", "clone", "-q", "https://github.com/nothings/stb", at / "stb")
             run("git", "checkout", "-q", "31c1ad37456438565541f4919958214b6e762fb4", cwd=at / "stb")
             extra = [f"-DAC_PATH_STB={(at / 'stb').as_posix()}", "-DAC_BUILD_CLI=OFF", "-DAC_BUILD_FILTER_VAPOURSYNTH=ON", "-DAC_CORE_WITH_OPENCL=ON",
                      "-DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON", "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", f"-DAC_FETCH_OPENCL={'OFF' if MAC else 'ON'}"]
-        run("cmake", "-S", ".", "-B", "b", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", *([] if WIN else ["-GNinja"]), *extra, cwd=at, env=environment())
+        run("cmake", "-S", ".", "-B", "b", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DBUILD_TESTING=OFF", *([] if WIN else ["-GNinja"]), *extra, cwd=at, env=environment())
         run("cmake", "--build", "b", "--config", "Release", "--parallel", cwd=at)
     take(at / "b")
 
 
 def take(folder):
-    found = [f for f in folder.rglob(f"*{LIBRARY}") if f.is_file() and not f.is_symlink() and "avs2" not in f.name]
+    found = [f for f in folder.rglob("*") if f.suffix in LIBRARY and f.is_file() and not f.is_symlink() and "avs2" not in f.name]
     if not found:
         raise RuntimeError("no library came out")
     for f in found:
@@ -139,12 +145,22 @@ def add(line):
         for url in assets(repo, ref):
             if url.endswith(".whl") and any("-".join(["py3", "none", t]) in fits for t in url[:-4].split("-")[-1].split(".")):
                 return pip(url)
-        return pip(f"git+https://github.com/{repo}@{ref}", env=environment())
+        try:
+            return pip(f"git+https://github.com/{repo}@{ref}", env=environment())
+        except subprocess.CalledProcessError:
+            print("Not a Python package at this version, building it as it is", flush=True)
     if kind == "archive":
         for url in assets(repo, ref):
             name = url.split("/")[-1].lower()
             if name.endswith((".zip", ".gz")) and MINE.search(name):
-                return take(unpack(fetch(url)))
+                there = unpack(fetch(url))
+                try:
+                    for f in there.rglob("*.so"):
+                        ctypes.CDLL(str(f))
+                except OSError as e:  # Made for a newer Linux than this one, so for many users too.
+                    print("Building it here:", e)
+                    break
+                return take(there)
     build(repo, ref)
 
 
@@ -166,6 +182,33 @@ def ffmpeg():
         shutil.copy(fetch("https://frippery.org/files/busybox/busybox64u.exe"), to / "busybox.exe")
 
 
+def bundle():
+    """Libraries of this system that plugins built here need."""
+    if MAC:
+        run("delocate-path", "-L", ".dylibs", PLUGINS)
+        molten = unpack(fetch("https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar"))
+        (OUT / "Frameworks").mkdir()
+        shutil.copy(next(molten.rglob("libMoltenVK.dylib")), OUT / "Frameworks")  # Vulkan on Metal. VapourSynth looks for it here.
+    if WIN and (PLUGINS / "composite").exists():
+        shutil.copy(next(unpack(fetch("https://fftw.org/pub/fftw/fftw-3.3.5-dll64.zip")).rglob("libfftw3f-3.dll")), PLUGINS / "composite")
+    if WIN or MAC:
+        return
+    extra = OUT / "lib/system"
+    todo = [f for f in PACKAGES.rglob("*.so*") if f.is_file() and f.read_bytes()[:4] == b"\x7fELF"]
+    while todo:
+        file = todo.pop()
+        listed = subprocess.run(["patchelf", "--print-needed", file], check=True, capture_output=True, text=True).stdout.split()
+        paths = dict(re.findall(r"(\S+) => (/\S+)", subprocess.run(["ldd", file], capture_output=True, text=True).stdout))
+        for name in listed:
+            if SYSTEM.match(name) or name not in paths or OUT in pathlib.Path(paths[name]).resolve().parents:
+                continue
+            extra.mkdir(exist_ok=True)
+            if not (extra / name).exists():
+                shutil.copy(paths[name], extra / name)
+                todo.append(extra / name)
+            run("patchelf", "--add-rpath", f"$ORIGIN/{os.path.relpath(extra, file.parent)}", file)
+
+
 lines = [n.strip() for n in (ROOT / "plugins.txt").read_text(encoding="utf-8").splitlines() if n.strip() and not n.startswith("#")]
 lines.sort(key=lambda n: not n.startswith("VapourSynth=="))  # The others are built against it.
 missing = []
@@ -176,6 +219,7 @@ for line in lines:
         missing.append(line)
         print(f"MISSING {line}: {e}", flush=True)
 ffmpeg()
+bundle()
 for name in ("include", "share", "doc", "Scripts", "libs", "tcl", "Doc", "lib/tcl9", "lib/tcl9.0", "lib/tk9.0", "lib/itcl4.3.8", "lib/thread3.0.6", "lib/pkgconfig",
              *(f"{'Lib' if WIN else 'lib/python3.14'}/{n}" for n in ("test", "idlelib", "tkinter", "turtledemo", "ensurepip", "site-packages/pip"))):
     shutil.rmtree(OUT / name, ignore_errors=True)

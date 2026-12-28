@@ -55,4 +55,6 @@ for f in glob.glob(sys.argv[1] + "/filtros-*.json"):
     print(len(json.load(open(f, encoding="utf-8"))), "filters described")
 PY
 ls "$check"
+# A report means that the preview of the clip failed.
+ls "$check"/[0-9]*.txt 2>/dev/null && code=1
 exit ${code:-0}
