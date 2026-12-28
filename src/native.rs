@@ -211,7 +211,8 @@ struct Media {
     duration: f64,
     video: Video,
     videos: Vec<String>,
-    attachments: usize,
+    /// Index, name and type.
+    attachments: Vec<(u64, String, String)>,
     chapters: String,
     audio: Vec<Track>,
     subs: Vec<Track>,
@@ -316,7 +317,14 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
         duration,
         videos: videos.iter().enumerate().map(|(i, s)| format!("{i}: {} {}x{}", text(&s["codec_name"]), s["width"], s["height"])).collect(),
         video,
-        attachments: streams.iter().filter(|s| s["codec_type"] == "attachment").count(),
+        attachments: streams
+            .iter()
+            .filter(|s| s["codec_type"] == "attachment")
+            .map(|s| {
+                let tag = |k: &str, or: &str| Some(text(&s["tags"][k])).filter(|t| !t.is_empty()).unwrap_or(or.into());
+                (s["index"].as_u64().unwrap_or(0), tag("filename", "attachment"), tag("mimetype", "application/octet-stream"))
+            })
+            .collect(),
         chapters: chapters.collect::<Vec<_>>().join("; "),
         subs: tracks(&v, "subtitle", path, false),
         audio,
@@ -1661,9 +1669,25 @@ impl Native {
         }
 
         let mut attached = 0;
-        if ext == "mkv" && self.on(MAIN, "attachments") && m.attachments > 0 {
-            o.push(format!("-map {main}:t -c:t copy"));
-            attached = m.attachments;
+        if ext == "mkv" && self.on(MAIN, "attachments") {
+            // Not mapped from the source: FFmpeg would read the whole file waiting for their packets, and hold the picture back.
+            let mut dump = queue::tool("ffmpeg");
+            dump.current_dir(dir).args(["-v", "error", "-nostdin", "-y"]);
+            for (index, name, kind) in &m.attachments {
+                let file = format!("anexo{attached}");
+                dump.args([&format!("-dump_attachment:{index}"), &file]);
+                o.push(format!("-attach {file}"));
+                meta(o, &format!(":s:t:{attached}"), "filename", name);
+                meta(o, &format!(":s:t:{attached}"), "mimetype", kind);
+                attached += 1;
+            }
+            if attached > 0 {
+                // It always ends with an error, as it has nothing to convert.
+                let said = dump.arg("-i").arg(&m.path).output().map_err(|e| e.to_string())?;
+                if !(0..attached).all(|n| dir.join(format!("anexo{n}")).is_file()) {
+                    return Err(format!("The attachments could not be read. Turn off \"Copy attachments\".\n{}", String::from_utf8_lossy(&said.stderr)));
+                }
+            }
         }
         if let Some(cover) = self.given(TAGS, "cover") {
             if !Path::new(cover).is_file() {
@@ -1960,7 +1984,7 @@ mod tests {
         };
         let (m, s) = convert(&mut n, "a.mkv", &[(MAIN, "videoHandling", "FFV1")]);
         assert_eq!((m.video.par, m.video.scan, s["streams"][0]["pix_fmt"].as_str()), ((213, 250), "progressive", Some("yuv422p10le")));
-        assert_eq!((m.audio.len(), m.subs.len(), m.attachments, m.audio[1].lang.as_str(), m.audio[0].codec.as_str()), (2, 1, 1, "por", "flac"));
+        assert_eq!((m.audio.len(), m.subs.len(), m.attachments.len(), m.audio[1].lang.as_str(), m.audio[0].codec.as_str()), (2, 1, 1, "por", "flac"));
         assert!(m.chapters.contains("Two") && (m.duration - 2.0).abs() < 0.1);
         let sound = [(MAIN, "videoHandling", "x265"), (MAIN, "audioHandling", "convert all"), (AUDIO, "a1.use", "false"), (AUDIO, "a0.delay", "250"), (AUDIO, "a0.sides", "left"), (AUDIO, "a0.hum", "60"), (AUDIO, "a0.hiss", "medium"), (AUDIO, "a0.rumble", "true"), (AUDIO, "a0.clicks", "true"), (AUDIO, "a0.clipping", "true"), (FILTER, "squarePixels", "true"), (FILTER, "cropTop", "8"), (FILTER, "changeFps", "25")];
         let (m, _) = convert(&mut n, "b.mp4", &sound);

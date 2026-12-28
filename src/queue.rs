@@ -178,11 +178,11 @@ pub fn act(action: &str, id: &str) -> Res<()> {
 
 fn kill(dir: &Path) {
     let pid = read(dir, "pid");
-    // All of it: VapourSynth and ffmpeg together.
+    // All of it: VapourSynth and ffmpeg together. Not asked politely: ffmpeg may go on reading for minutes.
     if pid.parse::<u32>().is_ok_and(|p| p > 1) {
         let mut c = if cfg!(windows) { tool("taskkill") } else { tool("kill") };
         let group = format!("-{pid}");
-        let _ = c.args(if cfg!(windows) { ["/F", "/T", "/PID", &pid] } else { ["-s", "TERM", "--", &group] }).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = c.args(if cfg!(windows) { ["/F", "/T", "/PID", &pid] } else { ["-s", "KILL", "--", &group] }).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 
