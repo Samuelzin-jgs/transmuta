@@ -1,5 +1,6 @@
 """Run by `cargo test -- --ignored`: the GPU expressions must give what akarin gives."""
 import json
+import sys
 
 import motor
 from motor import core, vs
@@ -78,11 +79,10 @@ for preset in motor.PRESETS:
 for key in ("bwdif.Bwdif", "znedi3.nnedi3", "eedi3m.EEDI3"):
     assert len(motor.apply(fields, key, {})) == 8 and len(motor.apply(fields, key, {"field": "1"})) == 4, key
 assert next(p for p in motor.describe()[0]["params"] if p["name"] == "analyze__blksize")["default"] == ""
-print("ok")
 # "Apply to" means the same for every filter, whatever the plugin wants to be told.
 colour = core.grain.Add(core.std.BlankClip(format=vs.YUV420P8, width=192, height=128, length=8, color=(110, 120, 130)), var=80, uvar=80, seed=3)
 for key in ("rdfl.ReduceFlicker", "vcm.SaltPepper", "vcm.Veed", "zsmooth.TTempSmooth", "zsmooth.Cnr4", "placebo.Deband"):
-    if key not in filters or key == "placebo.Deband" and not motor.card() or "planes" not in {p["name"] for p in filters[key]["params"]}:
+    if key not in filters or key == "placebo.Deband" and (sys.platform == "darwin" or not motor.card()) or "planes" not in {p["name"] for p in filters[key]["params"]}:
         continue
     for given, want in (("0", [0]), ("1,2", [1, 2])):
         done = motor.apply(colour, key, {"planes": given})
@@ -93,3 +93,4 @@ for key in ("rdfl.ReduceFlicker", "vcm.SaltPepper", "vcm.Veed", "zsmooth.TTempSm
 for key in ("zsmooth.Cnr4", "zsmooth.TemporalMedian", "zsmooth.TemporalSoften", "neo_smo.Cnr4", "focus2.TemporalSoften2"):
     if key in filters:
         motor.apply(colour, key, {}).get_frame(0)
+print("ok")
