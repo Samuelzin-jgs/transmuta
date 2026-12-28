@@ -46,6 +46,14 @@ else
     kill -0 $pid && echo "still open" || { echo "it closed"; code=1; }
     kill $pid
 fi
+if [ "$system" = windows ]; then
+    # As the program's own updater does it: must replace it and open it again.
+    taskkill //F //IM transmuta.exe > /dev/null 2>&1
+    rm "$here/transmuta.exe"
+    MSYS_NO_PATHCONV=1 target/release-files/*-windows-$arch-setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /UPDATE=1
+    sleep 10
+    tasklist | grep -i transmuta.exe && echo "updated and open" || { echo "the update did not open it"; code=1; }
+fi
 cat "$check/output.txt"
 data=~/.local/share/transmuta
 find "$data/erros" -name "*.txt" -newer "$clip_file" -exec cp {} "$check/" \; 2>/dev/null
