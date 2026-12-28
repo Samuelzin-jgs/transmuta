@@ -12,7 +12,7 @@ Everything is in the package: Python, VapourSynth, the plugins and FFmpeg.
 | Linux, x86_64 and arm64 | `.AppImage` | `chmod +x` it and open it. Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36). |
 | Windows 10/11, x86_64 | `-setup.exe` | Run it. No administrator needed. |
 | Windows 11, arm64 | `-setup.exe` | Run it. The window is native; the plugins and FFmpeg are x86_64, which Windows runs by emulation, so they are slower. |
-| macOS 15 or newer, Apple and Intel | `.dmg` | Drag Transmuta to Applications. |
+| macOS 15 or newer, Apple silicon | `.dmg` | Drag Transmuta to Applications. Not on Intel yet: QTGMC crashes there. |
 
 The files are not signed with a paid certificate, so the first time:
 
