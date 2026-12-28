@@ -10,6 +10,7 @@ import sys
 import threading
 from collections import Counter
 
+os.environ.setdefault("MVK_CONFIG_LOG_LEVEL", "1")  # On macOS: errors only, not a page about the card.
 import vapoursynth as vs
 
 core = vs.core
@@ -762,9 +763,23 @@ def card():
         return False
 
 
+@functools.cache
+def qtgmc_card():
+    """Whether the card does all that QTGMC asks: some, as on a Mac, do only a part. It costs nothing, the real clip starts faster after it."""
+    if not card():
+        return False
+    try:
+        tiny = core.std.BlankClip(format=vs.YUV420P8, width=128, height=96, length=4)
+        qtgmc_on_gpu(core.std.SetFieldBased(tiny, 2), preset_args("Slow"), "normal").get_frame(1)
+        return True
+    except Exception as e:
+        print(f"This graphics card cannot run QTGMC, the processor does it: {e}", file=sys.stderr)
+        return False
+
+
 def qtgmc(clip, gpu=False, fps="normal", preset="Slow", **args):
     args = preset_args(preset) | args
-    return qtgmc_on_gpu(clip, args, fps) if gpu and card() else run_qtgmc(clip, args, fps)
+    return qtgmc_on_gpu(clip, args, fps) if gpu and qtgmc_card() else run_qtgmc(clip, args, fps)
 
 
 def yc_delay(clip, horizontal=0, vertical=0, move="both"):

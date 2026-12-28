@@ -128,7 +128,8 @@ def take(folder):
         raise RuntimeError("no library came out")
     for f in found:
         print("  ->", f.name)
-        shutil.copy(f, PLUGINS)
+        # VapourSynth on macOS opens only files with this ending.
+        shutil.copy(f, PLUGINS / (f.stem + ".dylib" if MAC else f.name))
 
 
 def add(line):
