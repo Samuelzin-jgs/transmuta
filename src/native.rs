@@ -1199,8 +1199,7 @@ impl Native {
         let cache = std::env::home_dir().unwrap_or_default().join(".cache/transmuta");
         fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let index = py(&cache.join(format!("{:x}", id.finish())).to_string_lossy());
-        // VapourSynth goes well over this: 2048 took more than 4 GB with QTGMC on SD video, 400 took 2 GB at the same speed.
-        s += "core.max_cache_size = 600\n";
+        s += "core.max_cache_size = motor.cache_size()\n";
         let matrix = match v.color[1].as_str() {
             "bt470bg" => 5,
             "smpte170m" => 6,

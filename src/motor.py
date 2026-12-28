@@ -851,6 +851,12 @@ def call(key, clip, args, gpu):
             if args.get(over, 0) > half:
                 args[over] = half
     f = getattr(getattr(core, space), name)
+    if "scenechange:int" in f.signature and args.get("scenechange", 1):
+        # They want the cuts marked in the frames.
+        full = convert(clip, vs.GRAY8) if clip.format.color_family == vs.RGB else clip
+        stats = core.std.PlaneStats(full[0] + full[:-1], full)
+        cuts = core.akarin.PropExpr([stats, stats[1:]], lambda: {"_SceneChangePrev": "x.PlaneStatsDiff 0.1 > 1 0 ?", "_SceneChangeNext": "y.PlaneStatsDiff 0.1 > 1 0 ?"})
+        clip = core.std.CopyFrameProps(clip, cuts, props=["_SceneChangePrev", "_SceneChangeNext"])
     for p, rate in FIELD_ORDER.items():
         if re.search(rf"\b{p}:int;", f.signature) and p not in args:
             args[p] = rate + (clip.get_frame(0).props.get("_FieldBased", 2) == 2)
@@ -972,6 +978,15 @@ class Buffer:
         with self.changed:
             ready = next((i for i in range(self.at, self.clip.num_frames) if not self.made(i)), self.clip.num_frames) - self.at
             return ready, max(ready, self.end() - self.at)
+
+
+def cache_size():
+    """Megabytes for the frames filters share. VapourSynth goes well over it, so it follows the free memory.
+
+    QTGMC and five more filters on SD video: 24 fps with 600, 57 with 1000, 77 with 1500, which took 0.5 GB more in all.
+    """
+    import psutil
+    return int(min(max(psutil.virtual_memory().available / 3e6, 600), 2000))
 
 
 def serve(clips):

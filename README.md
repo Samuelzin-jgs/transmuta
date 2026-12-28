@@ -22,9 +22,11 @@ The files are not signed with a paid certificate, so the first time:
 ## Use
 
 - Drag a video into the window. Pick a recipe, or add filters one by one; the preview follows.
+- The star of a filter puts it among your **Favorites**. The search also knows the names filters have elsewhere, such as “mc temporal denoise”.
 - **Cut** under the preview keeps or removes parts. **Size** has 4:3 and 16:9 sizes, and 4fsc ones for vhs-decode tapes.
 - **Settings › Classic layout** shows every tab, organized as in [Hybrid](https://www.selur.de/).
 - Conversions go on when the window is closed. A failed one leaves a full report in **Errors**.
+- When a new version is out, a window offers to install it. **Settings** can turn that off.
 
 Everything is kept in your home folder: `.local/share/transmuta` (queue, reports), `.cache/transmuta` (video indexes) and `.config/transmuta`
 (settings, and your own presets in `presets.json`).

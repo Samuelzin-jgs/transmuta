@@ -88,3 +88,8 @@ for key in ("rdfl.ReduceFlicker", "vcm.SaltPepper", "vcm.Veed", "zsmooth.TTempSm
         done = motor.apply(colour, key, {"planes": given})
         changed = [n for n in range(3) if core.std.PlaneStats(colour, done, n).get_frame(4).props.PlaneStatsDiff > 0]
         assert changed == want, (key, given, changed)
+
+# Filters that look for cuts find them marked.
+for key in ("zsmooth.Cnr4", "zsmooth.TemporalMedian", "zsmooth.TemporalSoften", "neo_smo.Cnr4", "focus2.TemporalSoften2"):
+    if key in filters:
+        motor.apply(colour, key, {}).get_frame(0)
