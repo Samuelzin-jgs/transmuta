@@ -190,7 +190,12 @@ impl Preview {
     /// Shows the frames whose time has come. The clock is not that of the engine: a picture that comes
     /// a moment after the screen was drawn would cost every second one.
     fn play(&mut self, now: Instant) {
-        let step = Duration::from_secs_f64(1.0 / if self.fps > 0.0 { self.fps } else { 25.0 });
+        let fps = if self.fps > 0.0 { self.fps } else { 25.0 };
+        let step = Duration::from_secs_f64(1.0 / fps);
+        // With less than a second made ahead it plays slower: an even speed the engine can keep, instead of stops.
+        let here = self.ready.len() as f64;
+        let enough = fps.min(self.buffer.1 as f64 + here).max(1.0);
+        let pace = step.div_f64(((self.buffer.0 as f64 + here) / enough).clamp(0.1, 1.0));
         // The screen is drawn at its own times: what is due before the middle of the next one belongs to this one.
         let early = (step / 2).min(Duration::from_millis(8));
         while self.due <= now + early {
@@ -204,7 +209,7 @@ impl Preview {
             if std::mem::take(&mut self.starved) {
                 self.due = now;
             }
-            self.due += step;
+            self.due += pace;
             self.shown.retain(|t| now - *t < Duration::from_secs(1));
             self.shown.push(now);
         }
@@ -580,6 +585,28 @@ mod tests {
             let skipped = seen.windows(2).filter(|w| w[1] != w[0] + 1).count();
             assert!(seen.len() >= least && skipped <= 3, "{delay}: {} shown, {skipped} skipped", seen.len());
         }
+        // An engine with 40 of 60 frames per second that stops for a third of a second every two seconds: no stop is seen.
+        let mut p = Preview::new();
+        p.open(4000, 60.0);
+        (p.frame, p.playing, p.due) = (100, true, start);
+        let (mut made, mut asked, mut last, mut longest) = (100.0, VecDeque::new(), (100, 0), 0);
+        for i in 0..1200u32 {
+            made += if i % 120 < 20 { 0.0 } else { 0.8 };
+            while asked.front().is_some_and(|f| *f as f64 <= made) {
+                let frame = asked.pop_front().unwrap();
+                p.buffer = (made as u32 - frame + 1, 300);
+                answer(&mut p, frame, 1);
+            }
+            while let Some((frame, _)) = p.request(&ctx, start + Duration::from_secs_f64(i as f64 / 60.0)) {
+                asked.push_back(frame);
+            }
+            if p.frame != last.0 {
+                // The first seconds fill the buffer.
+                longest = longest.max(if i > 240 { i - last.1 } else { 0 });
+                last = (p.frame, i);
+            }
+        }
+        assert!(longest <= 6 && last.0 > 800, "{longest} screens without a new frame, up to {}", last.0);
         // It stops at the end.
         let mut p = Preview::new();
         p.open(2, 25.0);
