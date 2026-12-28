@@ -93,4 +93,37 @@ for key in ("rdfl.ReduceFlicker", "vcm.SaltPepper", "vcm.Veed", "zsmooth.TTempSm
 for key in ("zsmooth.Cnr4", "zsmooth.TemporalMedian", "zsmooth.TemporalSoften", "neo_smo.Cnr4", "focus2.TemporalSoften2"):
     if key in filters:
         motor.apply(colour, key, {}).get_frame(0)
+# The filters made here, on a still picture that is shaken, dirtied or noisy.
+soft = core.std.BoxBlur(core.grain.Add(core.std.BlankClip(format=vs.YUV420P8, width=400, height=300, length=1, color=(120, 120, 140)), var=900, seed=1), hradius=2, vradius=2)
+at = lambda x, y: core.std.CropAbs(soft, 320, 240, 40 + x, 30 + y)
+still = core.std.AssumeFPS(at(0, 0) * 24, fpsnum=25)
+far = lambda a, b, n=10: core.std.PlaneStats(a, b).get_frame(n).props.PlaneStatsDiff * 255
+
+
+def shake(c):
+    found = core.mv.DepanEstimate(c, trust=0, dxmax=40, dymax=40)
+    return sum(abs(found.get_frame(n).props[k]) for n in range(5, 20) for k in ("Depan_dx", "Depan_dy"))
+
+
+shaken = core.std.AssumeFPS(core.std.Splice([at(n * 7 % 5 * 2 - 4, n * 5 % 7 * 2 - 6) for n in range(24)]), fpsnum=25)
+assert shake(motor.apply(shaken, "Stabilize", {})) < shake(shaken) / 3
+spot = core.std.AddBorders(core.std.BlankClip(still, width=12, height=12, length=1, color=(235, 128, 128)), 100, 208, 80, 148)
+dirty = core.std.Splice([still[:10], core.std.MaskedMerge(still[10], spot, core.std.Expr(core.std.ShufflePlanes(spot, 0, vs.GRAY), "x 200 > 255 0 ?")), still[11:]])
+assert far(still, dirty) > 0.15 and far(still, motor.apply(dirty, "SpotLess", {})) < far(still, dirty) / 20
+noisy = core.grain.Add(still, var=10, uvar=6, seed=5)
+for given in ({}, {"interlaced": "true"}, {"prefilter": "gauss"}, {"contrasharp": "false"}):
+    assert far(still, motor.apply(noisy, "SMDegrain", given)) < 0.8 * far(still, noisy), given
+wide = core.std.BoxBlur(core.grain.Add(core.std.BlankClip(still, length=2), var=3000, uvar=3000, seed=1), hradius=4, vradius=4, hpasses=2, vpasses=2)
+for method in ("daa", "santiag"):
+    # The picture stays where it is.
+    done = motor.apply(wide, "Antialias", {"method": method})
+    moved = [far(done, core.resize.Spline36(wide, src_left=x, src_top=y), 0) for x, y in ((0, 0), (0.25, 0), (-0.25, 0), (0, 0.25), (0, -0.25))]
+    assert min(moved) == moved[0], (method, moved)
+for fps, want in (("50", 50), ("30000/1001", 30000 / 1001), ("23.976", 24000 / 1001)):
+    done = motor.apply(still, "FrameRate", {"fps": fps})
+    assert abs(float(done.fps) - want) < 1e-6 and abs(len(done) - 24 * want / 25) < 2, (fps, done.fps, len(done))
+one = core.std.BlankClip(format=vs.YUV420P8, width=32, height=32, length=1, color=(90, 120, 140))
+dot = lambda **a: tuple(motor.apply(one, "Tweak", a).get_frame(0)[n][5, 5] for n in range(3))
+assert (dot(), dot(brightness="10"), dot(saturation="2"), dot(hue="180")) == ((90, 120, 140), (112, 120, 140), (90, 112, 152), (90, 136, 116))
+
 print("ok")

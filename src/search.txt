@@ -24,8 +24,14 @@
 = mask matte
 # Names from Avisynth, scripts and older versions under which a filter, or the closest thing to it, is known:
 QTGMC: QTempGaussMC TempGaussMC TGMC
+SMDegrain: MCTemporalDenoise contrasharp
+SpotLess: KillerSpots RemoveDirt
+Stabilize: Stab Depan deshake shake weave gate
+Antialias: santiag daa maa anti-aliasing
+FrameRate: FlowFPS BlockFPS interframe InterFrame RIFE interpolation fps 60fps
+Tweak: color correction eq gamma hue saturation
 YCDelay: ChromaShift ChromaShiftSP CShift
-vsdenoise.mc_degrain: MCTemporalDenoise MCTD SMDegrain TemporalDegrain MDegrain MVTools MCDegrainSharp
+vsdenoise.mc_degrain: MCTemporalDenoise MCTD TemporalDegrain MDegrain MVTools MCDegrainSharp
 vsdenoise.ccd: Camcorder Color Denoise
 zsmooth.CCD: Camcorder Color Denoise
 neo_smo.CCD: Camcorder Color Denoise

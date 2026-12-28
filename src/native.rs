@@ -770,6 +770,12 @@ impl Native {
             p.text(&n("channels"), "Channels", "", "Example: 2");
             p.text(&n("rate"), "Sample rate", "", "Example: 48000");
             p.text(&n("gain"), "Gain (dB)", "", "Example: 3 or -2.5");
+            p.list(&n("sides"), "Channels to use", &["both", "left", "right"], "both", "For a tape with a dead or bad channel: the good one goes to both sides.");
+            p.list(&n("hum"), "Remove hum (Hz)", &["off", "50", "60"], "off", "The hum of the mains and its overtones. 60 in the Americas, 50 in Europe.");
+            p.flag(&n("rumble"), "Remove rumble", false, "Cuts what is below 70 Hz: motors, wind, touching the microphone.");
+            p.list(&n("hiss"), "Remove hiss", &["off", "light", "medium", "strong"], "off", "The even noise of tapes. Strong may dull the sound.");
+            p.flag(&n("clicks"), "Remove clicks", false, "Short clicks and crackle.");
+            p.flag(&n("clipping"), "Repair clipping", false, "Rebuilds peaks that were cut off by recording too loud.");
             p.flag(&n("normalize"), "Normalise volume", false, "loudnorm, EBU R128");
             p.text(&n("tempo"), "Speed", "", "Changes the duration without changing the pitch. Example: 1.04");
             p.text(&n("filter"), "FFmpeg filters", "", "Example: highpass=f=80");
@@ -1182,7 +1188,7 @@ impl Native {
         }
         let on = self.on(FILTER, "filtersOn");
         let double = on && self.on(FILTER, "vsUseQTGMC") && self.get(FILTER, "vsQTGMC:fps") == "double";
-        let others = on && self.models[FILTER].iter().any(|f| f.name.starts_with("vsUse") && !matches!(f.name.as_str(), "vsUseQTGMC" | "vsUseYCDelay") && f.value == "true");
+        let others = on && self.models[FILTER].iter().any(|f| f.name.starts_with("vsUse") && !matches!(f.name.as_str(), "vsUseQTGMC" | "vsUseYCDelay" | "vsUseSMDegrain" | "vsUseSpotLess" | "vsUseStabilize" | "vsUseAntialias" | "vsUseTweak") && f.value == "true");
         Some((source * if double { 2.0 } else { 1.0 }, !others))
     }
 
@@ -1570,6 +1576,7 @@ impl Native {
                 let parts: Vec<String> = cuts.iter().map(|(a, b)| format!("between(t,{:.6},{:.6})", *a as f64 / fps, (*b + 1) as f64 / fps)).collect();
                 af.push(format!("aselect='{}',asetpts=N/SR/TB", parts.join("+")));
             }
+            af.extend(sound_repair(get));
             for (field, filter) in [("gain", "volume"), ("tempo", "atempo")] {
                 if !get(field).is_empty() {
                     let x: f64 = get(field).parse().map_err(|_| format!("Invalid number in track {}: {}", i + 1, get(field)))?;
@@ -1687,6 +1694,29 @@ impl Native {
 }
 
 /// "25", "23.976" or "24000/1001".
+/// The FFmpeg filters for the repairs of a sound track, from the damage to the noise.
+fn sound_repair<'a>(get: impl Fn(&str) -> &'a str) -> Vec<String> {
+    let mut af: Vec<String> = vec![];
+    match get("sides") {
+        "left" => af.push("pan=stereo|c0=c0|c1=c0".into()),
+        "right" => af.push("pan=stereo|c0=c1|c1=c1".into()),
+        _ => {}
+    }
+    for (field, filter) in [("clipping", "adeclip"), ("clicks", "adeclick"), ("rumble", "highpass=f=70")] {
+        if get(field) == "true" {
+            af.push(filter.into());
+        }
+    }
+    if let Ok(hum) = get("hum").parse::<u32>() {
+        af.extend((1..=6).map(|n| format!("bandreject=f={}:width_type=h:w=4", n * hum)));
+    }
+    if let Some(n) = ["light", "medium", "strong"].iter().position(|v| *v == get("hiss")) {
+        // Follows the noise by itself, which differs from tape to tape.
+        af.push(format!("afftdn=nr={}:nf=-40:tn=1", [8, 14, 24][n]));
+    }
+    af
+}
+
 fn rate(t: &str) -> Res<(u64, u64)> {
     let bad = || format!("Invalid frame rate: {t}");
     let (n, d) = match t.split_once('/') {
@@ -1917,7 +1947,7 @@ mod tests {
         assert_eq!((m.video.par, m.video.scan, s["streams"][0]["pix_fmt"].as_str()), ((213, 250), "progressive", Some("yuv422p10le")));
         assert_eq!((m.audio.len(), m.subs.len(), m.attachments, m.audio[1].lang.as_str(), m.audio[0].codec.as_str()), (2, 1, 1, "por", "flac"));
         assert!(m.chapters.contains("Two") && (m.duration - 2.0).abs() < 0.1);
-        let sound = [(MAIN, "videoHandling", "x265"), (MAIN, "audioHandling", "convert all"), (AUDIO, "a1.use", "false"), (AUDIO, "a0.delay", "250"), (FILTER, "squarePixels", "true"), (FILTER, "cropTop", "8"), (FILTER, "changeFps", "25")];
+        let sound = [(MAIN, "videoHandling", "x265"), (MAIN, "audioHandling", "convert all"), (AUDIO, "a1.use", "false"), (AUDIO, "a0.delay", "250"), (AUDIO, "a0.sides", "left"), (AUDIO, "a0.hum", "60"), (AUDIO, "a0.hiss", "medium"), (AUDIO, "a0.rumble", "true"), (AUDIO, "a0.clicks", "true"), (AUDIO, "a0.clipping", "true"), (FILTER, "squarePixels", "true"), (FILTER, "cropTop", "8"), (FILTER, "changeFps", "25")];
         let (m, _) = convert(&mut n, "b.mp4", &sound);
         assert_eq!((m.video.par, m.audio.len(), m.audio[0].codec.as_str(), m.subs[0].codec.as_str()), ((1, 1), 1, "aac", "mov_text"));
         assert_eq!((m.video.width, m.video.height), (614, 472));
