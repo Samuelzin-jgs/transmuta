@@ -7,7 +7,7 @@ Transmuta is a window and an engine on top of the work of these people. Thank yo
 - **VapourSynth** and its plugins: every filter. The table below names the people behind each.
 - **FFTW** (GPL-2.0-or-later), by Matteo Frigo and Steven G. Johnson: https://fftw.org
 - **MoltenVK** (Apache-2.0), only on macOS, by The Brenwill Workshop and Khronos: https://github.com/KhronosGroup/MoltenVK
-- **BusyBox** (GPL-2.0), only on Windows, built by [Ron Yorston](https://frippery.org/busybox/).
+- **BusyBox** (GPL-2.0), only on Windows, version FRP-6354-g5f09fb446, built by [Ron Yorston](https://frippery.org/busybox/); source: https://github.com/rmyorston/busybox-w32
 - **vhs-decode** and **tbc-video-export**, by oyvindln, harrypm, JuniorIsAJitterbug and others: the 4fsc sizes and pixel shapes.
 - **Python** (PSF-2.0): https://python.org
 - **python-build-standalone**, by Astral: the Python in the package. https://github.com/astral-sh/python-build-standalone

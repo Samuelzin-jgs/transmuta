@@ -1,4 +1,5 @@
 """Helper of Transmuta: describes the filters, builds the filter chain and renders preview frames."""
+import functools
 import enum
 import inspect
 import json
@@ -750,15 +751,20 @@ def preset_args(name):
     return args
 
 
+@functools.cache
+def card():
+    """Whether there is a graphics card that VapourSynth can use."""
+    try:
+        core.std.GPUUpload(core.std.BlankClip(width=16, height=16, length=1)).get_frame(0)
+        return True
+    except vs.Error as e:
+        print(f"No usable graphics card, the processor does it: {e}", file=sys.stderr)
+        return False
+
+
 def qtgmc(clip, gpu=False, fps="normal", preset="Slow", **args):
     args = preset_args(preset) | args
-    if gpu:
-        try:
-            core.std.GPUUpload(core.std.BlankClip(width=16, height=16, length=1)).get_frame(0)
-        except vs.Error as e:
-            print(f"No usable graphics card, QTGMC runs on the processor: {e}", file=sys.stderr)
-            gpu = False
-    return qtgmc_on_gpu(clip, args, fps) if gpu else run_qtgmc(clip, args, fps)
+    return qtgmc_on_gpu(clip, args, fps) if gpu and card() else run_qtgmc(clip, args, fps)
 
 
 def yc_delay(clip, horizontal=0, vertical=0, move="both"):
@@ -791,6 +797,15 @@ def call(key, clip, args, gpu):
     if key == "YCDelay":
         return yc_delay(clip, **args)
     space, name = key.split(".")
+    if "placebo" in key and not card():
+        # Without a card libplacebo ends the whole process.
+        if name != "placebo_deband":
+            raise ValueError("needs a graphics card with Vulkan")
+        from vsdeband import f3k_deband
+        times = lambda v, n: [x * n for x in v] if isinstance(v, (list, tuple)) else v * n
+        same = {n: args[n] for n in ("planes",) if n in args}
+        # Measured on a dark gradient: 4 there does about what 256 does here.
+        return f3k_deband(clip, min(max(round(args.get("radius", 16)), 1), 255), times(args.get("thr", 3), 64), times(args.get("grain", 0), 8), **same)
     if space in SETS:
         f = getattr(__import__(space), name)
         enums(f, args)

@@ -73,7 +73,7 @@ fields = core.std.SetFieldBased(core.std.BlankClip(format=vs.YUV420P8, width=128
 for preset in motor.PRESETS:
     for gpu in (False, True):
         out = motor.qtgmc(fields, gpu=gpu, preset=preset)
-        out = core.std.GPUDownload(out) if gpu else out
+        out = core.std.GPUDownload(out)
         assert (len(out), out.format.id) == (4, fields.format.id) and abs(out.get_frame(1)[0][50, 60] - 90) <= 1, (preset, gpu)
 for key in ("bwdif.Bwdif", "znedi3.nnedi3", "eedi3m.EEDI3"):
     assert len(motor.apply(fields, key, {})) == 8 and len(motor.apply(fields, key, {"field": "1"})) == 4, key

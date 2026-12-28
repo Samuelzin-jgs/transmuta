@@ -179,18 +179,22 @@ def ffmpeg():
     for f in to.glob("ff*"):
         f.chmod(f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     if WIN:
-        shutil.copy(fetch("https://frippery.org/files/busybox/busybox64u.exe"), to / "busybox.exe")
+        shutil.copy(ROOT / "assets/busybox64u.exe", to / "busybox.exe")  # Its site refuses some servers.
 
 
 def bundle():
     """Libraries of this system that plugins built here need."""
     if MAC:
-        run("delocate-path", "-L", ".dylibs", PLUGINS)
+        run("delocate-path", "--ignore-missing-dependencies", "--no-sanitize-rpaths", "-L", ".dylibs", PLUGINS)
         molten = unpack(fetch("https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar"))
         (OUT / "Frameworks").mkdir()
         shutil.copy(next(molten.rglob("libMoltenVK.dylib")), OUT / "Frameworks")  # Vulkan on Metal. VapourSynth looks for it here.
+        for f in PLUGINS.rglob("*.dylib"):
+            if b"@rpath/libvulkan.dylib" in f.read_bytes():
+                run("install_name_tool", "-change", "@rpath/libvulkan.dylib", "@executable_path/../Frameworks/libMoltenVK.dylib", f)
+                run("codesign", "--force", "-s", "-", f)
     if WIN and (PLUGINS / "composite").exists():
-        shutil.copy(next(unpack(fetch("https://fftw.org/pub/fftw/fftw-3.3.5-dll64.zip")).rglob("libfftw3f-3.dll")), PLUGINS / "composite")
+        shutil.copy(next(unpack(fetch("https://files.pythonhosted.org/packages/ef/c7/ba88f0b5d81ae0732a2cb2900c52924ddfa6b1623e511533c022a558e058/pyfftw-0.15.1-cp314-cp314-win_amd64.whl")).rglob("libfftw3f-3.dll")), PLUGINS / "composite")
     if WIN or MAC:
         return
     extra = OUT / "lib/system"
