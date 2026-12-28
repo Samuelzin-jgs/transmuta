@@ -1792,6 +1792,7 @@ mod tests {
                 assert_eq!((before.resolution(), after.resolution()), ([1134, height / 2 * 2], size));
             }
         }
+        drop(n); // Windows does not delete a file that the preview has open.
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1918,7 +1919,7 @@ mod tests {
             let (got, colour) = (text(&s["streams"][0]["profile"]), text(&s["streams"][0]["pix_fmt"]));
             assert!(got.ends_with(profile) && colour[..7] == pix[..7], "{name}: {got} {colour}");
         }
-        drop(rx);
+        drop((rx, n));
         fs::remove_dir_all(&dir).unwrap();
     }
 

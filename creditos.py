@@ -96,7 +96,7 @@ def main():
 Transmuta is a window and an engine on top of the work of these people. Thank you all.
 
 - **Hybrid**, by Selur: the layout of the window comes from it, and so does the set of plugins, which he collected and built.
-- **FFmpeg** (GPL-3.0): reads, encodes and writes the videos. https://ffmpeg.org. Built by [BtbN](https://github.com/BtbN/FFmpeg-Builds) (Linux, Windows) and [Martin Riedl](https://ffmpeg.martin-riedl.de) (macOS), where the source and build scripts are.
+- **FFmpeg** (GPL-3.0): reads, encodes and writes the videos. https://ffmpeg.org. Built by [BtbN](https://github.com/BtbN/FFmpeg-Builds) (Linux), [Gyan Doshi](https://www.gyan.dev/ffmpeg/builds/) (Windows) and [Martin Riedl](https://ffmpeg.martin-riedl.de) (macOS), where the source and build scripts are.
 - **VapourSynth** and its plugins: every filter. The table below names the people behind each.
 - **FFTW** (GPL-2.0-or-later), by Matteo Frigo and Steven G. Johnson: https://fftw.org
 - **MoltenVK** (Apache-2.0), only on macOS, by The Brenwill Workshop and Khronos: https://github.com/KhronosGroup/MoltenVK

@@ -25,7 +25,9 @@ WIN, MAC = sys.platform == "win32", sys.platform == "darwin"
 ARM = platform.machine().lower() in ("arm64", "aarch64")
 PBS = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11+20261215-{}-install_only_stripped.tar.gz"
 TRIPLE = "x86_64-pc-windows-msvc" if WIN else ("aarch64" if ARM else "x86_64") + ("-apple-darwin" if MAC else "-unknown-linux-gnu")
-FFMPEG = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-{}-gpl-8.1.{}"
+FFMPEG = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-{}-gpl-8.1.tar.xz"
+# That one for Windows crashes when it encodes AV1 with libaom.
+FFMPEG_WIN = "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build-shared.zip"
 # How the archives of releases name this system.
 MINE = re.compile("win.*(-x64|x86_64)" if WIN else ("macos" if MAC else "linux") + ".*" + ("(arm64|aarch64)" if ARM else "(x64|x86_64)"))
 LIBRARY = (".dll",) if WIN else (".dylib", ".so") if MAC else (".so",)
@@ -95,7 +97,7 @@ def environment():
     text = (there / "pkgconfig/vapoursynth.pc").read_text(encoding="utf-8")
     (TMP / "vapoursynth.pc").write_text(text.replace("prefix=${pcfiledir}/..", f"prefix={there.as_posix()}\nlibdir=${{prefix}}"), encoding="utf-8")
     paths = [str(TMP), os.environ.get("PKG_CONFIG_PATH", "")]
-    return os.environ | {"PKG_CONFIG_PATH": os.pathsep.join(p for p in paths if p), "CXXFLAGS": f'{os.environ.get("CXXFLAGS", "")} -I{PACKAGES / "vapoursynth/include"}{"" if WIN else " -Wno-narrowing"}'.strip()}
+    return os.environ | {"PKG_CONFIG_PATH": os.pathsep.join(p for p in paths if p), "CXXFLAGS": f'{os.environ.get("CXXFLAGS", "")} -I{PACKAGES / "vapoursynth/include"}{"" if WIN else " -Wno-narrowing -flax-vector-conversions"}'.strip()}
 
 
 def build(repo, ref):
@@ -141,13 +143,14 @@ def add(line):
             pip("--no-binary=" + line.split("==")[0], line, env=environment())
         return
     repo, _, ref = what.partition("@")
+    ref, _, folder = ref.partition("#")
     if kind == "wheel":
         fits = tags()
         for url in assets(repo, ref):
             if url.endswith(".whl") and any("-".join(["py3", "none", t]) in fits for t in url[:-4].split("-")[-1].split(".")):
                 return pip(url)
         try:
-            return pip(f"git+https://github.com/{repo}@{ref}", env=environment())
+            return pip(f"git+https://github.com/{repo}@{ref}" + (f"#subdirectory={folder}" if folder else ""), env=environment())
         except subprocess.CalledProcessError:
             print("Not a Python package at this version, building it as it is", flush=True)
     if kind == "archive":
@@ -172,10 +175,10 @@ def ffmpeg():
         for name in ("ffmpeg", "ffprobe"):
             shutil.copy(next(unpack(fetch(f"https://ffmpeg.martin-riedl.de/redirect/latest/macos/{'arm64' if ARM else 'amd64'}/release/{name}.zip")).rglob(name)), to)
     else:
-        name = FFMPEG.format("win64", "zip") if WIN else FFMPEG.format("linuxarm64" if ARM else "linux64", "tar.xz")
+        name = FFMPEG_WIN if WIN else FFMPEG.format("linuxarm64" if ARM else "linux64")
         there = unpack(fetch(name))
         for f in there.rglob("*"):
-            if f.stem in ("ffmpeg", "ffprobe") and f.parent.name == "bin":
+            if (f.stem in ("ffmpeg", "ffprobe") or f.suffix == ".dll") and f.parent.name == "bin":
                 shutil.copy(f, to)
     for f in to.glob("ff*"):
         f.chmod(f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

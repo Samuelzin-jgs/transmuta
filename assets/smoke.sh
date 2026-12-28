@@ -29,7 +29,7 @@ windows)
     program=("$here/transmuta.exe")
     ;;
 esac
-clip=$PWD/target/smoke/clip.mkv
+clip=$PWD/target/smoke/clip.mkv clip_file=$PWD/target/smoke/clip.mkv
 "$tools/ffmpeg" -v error -y -f lavfi -i testsrc2=s=720x480:r=30000/1001:d=4 -vf format=yuv422p10le,setfield=tff -c:v ffv1 "$clip"
 [ "$system" = windows ] && clip=$(cygpath -w "$clip")
 if [ "$system" = linux ]; then
@@ -48,7 +48,8 @@ else
 fi
 cat "$check/output.txt"
 data=~/.local/share/transmuta
-cp "$data"/erros/*.txt "$data"/previa/log "$check/" 2>/dev/null
+find "$data/erros" -name "*.txt" -newer "$clip_file" -exec cp {} "$check/" \; 2>/dev/null
+cp "$data/previa/log" "$check/"
 python3 - "$data" <<'PY'
 import glob, json, sys
 for f in glob.glob(sys.argv[1] + "/filtros-*.json"):

@@ -1,6 +1,6 @@
 # What pacote.py puts into the runtime, one per line:
 #   name==version                a package of PyPI
-#   wheel owner/repo@tag         a wheel of a GitHub release, or built from that tag where there is none for the system
+#   wheel owner/repo@tag         a wheel of a GitHub release, or built from that tag (#folder) where there is none for the system
 #   archive owner/repo@tag       the plugin itself in an archive of a release, or built like the next
 #   source owner/repo@commit     built with meson or cmake
 jetpytools==3.2.0
@@ -98,7 +98,7 @@ wheel Selur/MiniDeenNeo@v1.2.1
 wheel Selur/neo_Vague_Denoiser@v1.0.2
 wheel Selur/VapourSynth-RealCUGAN-ncnn-Vulkan@v1.1.2
 wheel Selur/VapourSynth-RealSR-ncnn-Vulkan@v1.1.2
-wheel Selur/ReduceFlicker@v1.0.3
+wheel Selur/ReduceFlicker@v1.0.3#vapoursynth
 wheel Selur/Vapoursynth-RemapFrames@v1.1.1
 wheel Selur/vapoursynth-smoothuv@v1.1.1
 wheel Selur/VapourSynth-SRMD-ncnn-Vulkan@v1.1.1

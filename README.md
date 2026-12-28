@@ -32,6 +32,7 @@ Everything is kept in your home folder: `.local/share/transmuta` (queue, reports
 What differs between systems:
 
 - A few plugins do not exist for every system. They are named in `runtime/missing.txt` inside the package, and the program does not show them.
+- The Kvazaar encoder is not in the Windows package.
 - The memory limit of a conversion works only on Linux with systemd.
 - Using the original Hybrid as the engine (classic layout, Tools) works only on Linux.
 
