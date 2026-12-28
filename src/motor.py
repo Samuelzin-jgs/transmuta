@@ -812,10 +812,10 @@ def call(key, clip, args, gpu):
     if key == "YCDelay":
         return yc_delay(clip, **args)
     space, name = key.split(".")
-    if "placebo" in key and not card():
-        # Without a card libplacebo ends the whole process.
+    if "placebo" in key and (sys.platform == "darwin" or not card()):
+        # Without a card libplacebo ends the whole process, and on macOS it does not find the one that is there.
         if name != "placebo_deband":
-            raise ValueError("needs a graphics card with Vulkan")
+            raise ValueError("needs a graphics card with Vulkan, and does not work on macOS")
         from vsdeband import f3k_deband
         times = lambda v, n: [x * n for x in v] if isinstance(v, (list, tuple)) else v * n
         same = {n: args[n] for n in ("planes",) if n in args}
