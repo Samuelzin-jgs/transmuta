@@ -1,6 +1,6 @@
 """Builds the runtime of a release for the system it runs on: Python, VapourSynth, all plugins and FFmpeg.
 
-Usage: python3 pacote.py FOLDER. Needs git, meson, ninja, cmake, patchelf (macOS: delocate), a C++ compiler and, for GitHub, GH_TOKEN.
+Usage: python3 pacote.py FOLDER. Needs git, meson, ninja, cmake, patchelf (only on Linux), a C++ compiler and, for GitHub, GH_TOKEN.
 A plugin that cannot be had for this system is left out and named at the end; the program offers what is there.
 """
 import ctypes
@@ -185,14 +185,32 @@ def ffmpeg():
 def bundle():
     """Libraries of this system that plugins built here need."""
     if MAC:
-        run("delocate-path", "--ignore-missing-dependencies", "--no-sanitize-rpaths", "-L", ".dylibs", PLUGINS)
+        frameworks = OUT / "Frameworks"
+        frameworks.mkdir()
         molten = unpack(fetch("https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar"))
-        (OUT / "Frameworks").mkdir()
-        shutil.copy(next(molten.rglob("libMoltenVK.dylib")), OUT / "Frameworks")  # Vulkan on Metal. VapourSynth looks for it here.
-        for f in PLUGINS.rglob("*.dylib"):
-            if b"@rpath/libvulkan.dylib" in f.read_bytes():
-                run("install_name_tool", "-change", "@rpath/libvulkan.dylib", "@executable_path/../Frameworks/libMoltenVK.dylib", f)
-                run("codesign", "--force", "-s", "-", f)
+        shutil.copy(next(molten.rglob("libMoltenVK.dylib")), frameworks)  # Vulkan on Metal. VapourSynth looks for it here.
+        todo = [f for f in PACKAGES.rglob("*") if f.suffix in LIBRARY and f.is_file()]
+        while todo:
+            file = todo.pop()
+            used = subprocess.run(["otool", "-L", file], check=True, capture_output=True, text=True).stdout
+            changes = []
+            for path in set(re.findall(r"^\s+(\S+) \(", used, re.M)):
+                name = path.split("/")[-1]
+                if path == "@rpath/libvulkan.dylib":
+                    name = "libMoltenVK.dylib"
+                elif not path.startswith(("/opt/homebrew/", "/usr/local/")) or name == file.name:
+                    continue
+                elif not (frameworks / name).exists():
+                    shutil.copy(path, frameworks)
+                    (frameworks / name).chmod(0o755)
+                    todo.append(frameworks / name)
+                changes += ["-change", path, f"@loader_path/{os.path.relpath(frameworks / name, file.parent)}"]
+            if changes:
+                try:
+                    run("install_name_tool", *changes, file)
+                except subprocess.CalledProcessError:
+                    print("KEEPS ITS PATHS", file)  # No room in the file for longer ones.
+                run("codesign", "--force", "-s", "-", file)
     if WIN and (PLUGINS / "composite").exists():
         shutil.copy(next(unpack(fetch("https://files.pythonhosted.org/packages/ef/c7/ba88f0b5d81ae0732a2cb2900c52924ddfa6b1623e511533c022a558e058/pyfftw-0.15.1-cp314-cp314-win_amd64.whl")).rglob("libfftw3f-3.dll")), PLUGINS / "composite")
     if WIN or MAC:

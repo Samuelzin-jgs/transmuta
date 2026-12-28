@@ -31,7 +31,7 @@ jobs:
         with: { python-version: "3.13" }
       - name: Tools
         run: |
-          pip install -q meson ninja cmake ${{ matrix.system == 'linux' && 'patchelf' || matrix.system == 'macos' && 'delocate' || '' }}
+          pip install -q meson ninja cmake ${{ matrix.system == 'linux' && 'patchelf' || '' }}
           case ${{ matrix.system }} in
           linux) sudo apt-get update -q; sudo apt-get install -yq pkg-config nasm libfftw3-dev libgtk-3-dev libxkbcommon-dev xvfb x11-apps imagemagick libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libass-dev ocl-icd-opencl-dev opencl-headers ;;
           # Homebrew has no ready packages for Intel any more and would build for half an hour.
