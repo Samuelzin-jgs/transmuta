@@ -6,7 +6,7 @@ use crate::problems;
 use crate::queue::{self, Step, boxed, data_dir, quote, runtime};
 use eframe::egui::{Color32, ColorImage};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -391,6 +391,8 @@ struct Native {
     models: HashMap<String, Vec<Field>>,
     /// What the tool itself uses when nothing is given, per "model/field".
     defaults: HashMap<String, String>,
+    /// Filter fields without which the filter does not run.
+    required: HashSet<String>,
     encoders: String,
     codecs: Vec<(&'static str, &'static str)>,
     media: Option<Media>,
@@ -589,6 +591,7 @@ impl Native {
             out,
             models: HashMap::new(),
             defaults: HashMap::new(),
+            required: HashSet::new(),
             encoders,
             codecs,
             media: None,
@@ -715,6 +718,10 @@ impl Native {
                 let mut tip = text(&a["tip"]);
                 if !default.is_empty() {
                     tip += &format!("\nDefault: {default}");
+                }
+                if a["required"] == true {
+                    tip += "\nThe filter needs this.";
+                    self.required.insert(name.clone());
                 }
                 match a["type"].as_str() {
                     Some("bool") => p.flag(&name, &label, default == "True", &tip),
@@ -1251,6 +1258,10 @@ impl Native {
         for f in fields.iter().filter(|f| f.value == "true" && self.on(FILTER, "filtersOn")) {
             let Some(key) = f.name.strip_prefix("vsUse") else { continue };
             let prefix = format!("vs{key}:");
+            let missing: Vec<&str> = fields.iter().filter(|a| a.name.starts_with(&prefix) && a.value.trim().is_empty() && self.required.contains(&a.name)).map(|a| a.label.as_str()).collect();
+            if !missing.is_empty() {
+                return Err(format!("{}: fill in {} first", f.label, missing.join(", ")));
+            }
             let args: Vec<String> = fields
                 .iter()
                 .filter_map(|a| Some((a.name.strip_prefix(&prefix)?, a)))
@@ -1866,6 +1877,11 @@ mod tests {
         let report = n.preview(3, 1, 0).unwrap_err();
         assert!(report.contains("radius") && report.contains("VAPOURSYNTH SCRIPT"), "{report}");
         n.set(FILTER, "vsstd.BoxBlur:hradius", "").unwrap();
+        n.set(FILTER, "vsUsezsmooth.RemoveGrain", "true").unwrap();
+        assert!(n.preview(3, 1, 0).unwrap_err().ends_with("fill in Method first"));
+        n.set(FILTER, "vszsmooth.RemoveGrain:mode", "4").unwrap();
+        n.preview(3, 1, 0).unwrap();
+        n.set(FILTER, "vsUsezsmooth.RemoveGrain", "false").unwrap();
         for (on, used) in [("false", false), ("true", true)] {
             n.set(FILTER, "filtersOn", on).unwrap();
             assert_eq!(n.script(n.media.as_ref().unwrap(), true).unwrap().0.contains("motor.apply"), used);

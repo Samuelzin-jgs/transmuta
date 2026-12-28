@@ -78,8 +78,7 @@ jobs:
       - name: Open the packaged program
         if: always()
         run: bash assets/smoke.sh ${{ matrix.system }}
-      - name: Attach to the draft
-        if: always()
+      - name: Attach to the release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release upload "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" target/release-files/* --clobber
       - uses: actions/upload-artifact@v4
