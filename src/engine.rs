@@ -51,6 +51,7 @@ pub enum Msg {
     /// Frames per second of the result, and whether that is certain.
     Rate { fps: f64, sure: bool },
     Script(String),
+    Update(crate::update::Update),
     Dialog(Option<Dialog>),
     Picked { output: bool, path: PathBuf },
     Closed,

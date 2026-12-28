@@ -1,0 +1,56 @@
+# What the search knows besides the names and descriptions of the filters.
+# Words that mean the same:
+= mc motion compensated mvtools mocomp
+= denoise denoiser denoising noise degrain grain nr
+= temporal time frames
+= deblock deblocking blocks blocking blocky macroblock
+= chroma colour color uv
+= flicker deflicker flickering stabilize
+= halo halos dehalo ringing dering
+= interlaced interlacing deinterlace deinterlacer deinterlacing combing comb bob
+= sharpen sharpening sharp sharpness
+= blur smooth soften
+= deband debanding banding gradient bands
+= upscale upscaling resize scale enlarge
+= rainbow rainbows derainbow
+= dot crawl dotcrawl
+= dust dirt spots spot despot
+= scratch scratches descratch
+= antialiasing aliasing aa jaggies
+= telecine ivtc pulldown
+= ghost ghosting deghost
+= border borders edges
+= subtitle subtitles subs
+= mask matte
+# Names from Avisynth, scripts and older versions under which a filter, or the closest thing to it, is known:
+QTGMC: QTempGaussMC TempGaussMC TGMC
+YCDelay: ChromaShift ChromaShiftSP CShift
+vsdenoise.mc_degrain: MCTemporalDenoise MCTD SMDegrain TemporalDegrain MDegrain MVTools MCDegrainSharp
+vsdenoise.ccd: Camcorder Color Denoise
+zsmooth.CCD: Camcorder Color Denoise
+neo_smo.CCD: Camcorder Color Denoise
+zsmooth.Cnr4: Cnr2 chroma deflicker stabilizer
+neo_smo.Cnr4: Cnr2 chroma deflicker stabilizer
+rdfl.ReduceFlicker: chroma deflicker
+vsdenoise.deblock_qed: Deblock_QED
+neo_fft.FFT3D: FFT3DFilter FFT3DGPU
+hqdn3d.Hqdn3d: Convolution3D
+knlm.KNLMeansCL: TNLMeans
+knlmvk.KNLMeans: TNLMeans KNLMeansCL
+vsdeband.placebo_deband: f3kdb flash3kyuu GradFun3 GradFun2DB
+vsdeband.pfdeband: f3kdb GradFun3
+neo_smo.F3kdb: flash3kyuu
+vsrgtools.fine_sharp: FineSharp LSFmod LimitedSharpenFaster
+vsrgtools.fast_line_darken: FastLineDarkenMOD Toon
+vsdehalo.fine_dehalo2: FineDehalo
+vsdehalo.hq_dering: HQDeringmod
+despot.DeSpot: RemoveDirt
+bore.MultiPlane: BalanceBorders bbmod
+edgefixer.Continuity: ContinuityFixer
+vsdeinterlace.vfm: TFM TIVTC Telecide
+vsdeinterlace.vdecimate: TDecimate TIVTC Decimate
+exblend.ExBlend: SRestore
+lghost.LGhost: Ghostbuster
+grain.Add: AddGrainC GrainFactory3
+zsmooth.TTempSmooth: TTSM
+grwrld.grayworld: auto white balance

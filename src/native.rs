@@ -3,6 +3,7 @@
 use crate::engine::{Cmd, Msg, Out, Res};
 use crate::model::*;
 use crate::problems;
+use crate::update;
 use crate::queue::{self, Step, boxed, data_dir, quote, runtime};
 use eframe::egui::{Color32, ColorImage};
 use serde_json::{Value, json};
@@ -413,6 +414,9 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
         n.send(m);
     }
     out.send(Msg::Ready { version: "own engine".into() });
+    if n.on(CONFIG, "updates") {
+        update::look(out.clone());
+    }
     let watcher = out.clone();
     std::thread::spawn(move || queue::watch(watcher));
     let mut rate = None;
@@ -471,7 +475,7 @@ pub fn run(rx: Receiver<Cmd>, out: Out) {
 }
 
 /// Our helper in the Python of the package, apart from any other Python of the system.
-const HELPER: [&str; 4] = ["-I", "-B", "-X", "utf8"];
+const HELPER: [&str; 6] = ["-I", "-B", "-X", "utf8", "-X", "faulthandler"];
 
 fn python(memory: i64, args: &[&str]) -> Command {
     let mut c = queue::tool(runtime().join(if cfg!(windows) { "python.exe" } else { "bin/python3.14" }));
@@ -817,6 +821,7 @@ impl Native {
         let mut p = Page::default();
         p.at(&["Config"], "Window");
         p.flag("classic", "Classic layout (like Hybrid)", false, "Shows every tab and setting, arranged as in Hybrid, instead of the simple window.");
+        p.flag("updates", "Look for a new version on opening", true, "Asks GitHub for the number of the latest release, and nothing is installed without your answer.");
         p.at(&["Config"], "Output");
         p.text("folder", "Output folder", "", "Empty: the same as the file's.");
         p.text("suffix", "Name ending", " - converted", "");

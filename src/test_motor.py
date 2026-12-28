@@ -79,3 +79,12 @@ for key in ("bwdif.Bwdif", "znedi3.nnedi3", "eedi3m.EEDI3"):
     assert len(motor.apply(fields, key, {})) == 8 and len(motor.apply(fields, key, {"field": "1"})) == 4, key
 assert next(p for p in motor.describe()[0]["params"] if p["name"] == "analyze__blksize")["default"] == ""
 print("ok")
+# "Apply to" means the same for every filter, whatever the plugin wants to be told.
+colour = core.grain.Add(core.std.BlankClip(format=vs.YUV420P8, width=192, height=128, length=8, color=(110, 120, 130)), var=80, uvar=80, seed=3)
+for key in ("rdfl.ReduceFlicker", "vcm.SaltPepper", "vcm.Veed", "zsmooth.TTempSmooth", "zsmooth.Cnr4", "placebo.Deband"):
+    if key not in filters or key == "placebo.Deband" and not motor.card() or "planes" not in {p["name"] for p in filters[key]["params"]}:
+        continue
+    for given, want in (("0", [0]), ("1,2", [1, 2])):
+        done = motor.apply(colour, key, {"planes": given})
+        changed = [n for n in range(3) if core.std.PlaneStats(colour, done, n).get_frame(4).props.PlaneStatsDiff > 0]
+        assert changed == want, (key, given, changed)

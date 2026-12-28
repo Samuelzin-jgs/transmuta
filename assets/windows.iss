@@ -48,3 +48,11 @@ Name: "{autodesktop}\Transmuta"; Filename: "{app}\transmuta.exe"; IconFilename: 
 
 [Run]
 Filename: "{app}\transmuta.exe"; Description: "{cm:LaunchProgram,Transmuta}"; Flags: nowait postinstall skipifsilent
+; After an update.
+Filename: "{app}\transmuta.exe"; Flags: nowait skipifnotsilent; Check: Updating
+
+[Code]
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;

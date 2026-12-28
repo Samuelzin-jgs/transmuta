@@ -6,7 +6,9 @@ mod native;
 mod preview;
 mod problems;
 mod queue;
+mod search;
 mod simple;
+mod update;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui, Vec2, vec2};
 use engine::{Cmd, Dialog, Msg, Out};
@@ -16,6 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
+use update::Update;
 
 const ACCENT: Color32 = Color32::from_rgb(232, 145, 70);
 const OK: Color32 = Color32::from_rgb(120, 190, 130);
@@ -49,7 +52,9 @@ fn main() -> eframe::Result {
         }),
         ..Default::default()
     };
-    eframe::run_native("transmuta", options, Box::new(|cc| Ok(Box::new(App::new(cc, file)))))
+    let ended = eframe::run_native("transmuta", options, Box::new(|cc| Ok(Box::new(App::new(cc, file)))));
+    update::after();
+    ended
 }
 
 /// Pages of our own, opened from the "Tools" menu.
@@ -104,6 +109,8 @@ struct App {
     save_on_quit: bool,
     ask_close: bool,
     credits: bool,
+    /// A newer version, and how far its download is once it was asked for.
+    update: Option<(update::New, Option<u8>)>,
     simple: simple::State,
     quitting: bool,
     close_now: bool,
@@ -160,6 +167,7 @@ impl App {
             save_on_quit: false,
             ask_close: false,
             credits: false,
+            update: None,
             simple: Default::default(),
             quitting: false,
             close_now: false,
@@ -262,6 +270,16 @@ impl App {
                 Msg::Buffer { ready, goal } => self.preview.buffer = (ready, goal),
                 Msg::Rate { fps, sure } => self.rate = Some((fps, sure)),
                 Msg::Script(s) => self.script = s,
+                Msg::Update(u) => match (u, &mut self.update) {
+                    (Update::Found(new), _) => self.update = Some((new, None)),
+                    (Update::Percent(n), Some((_, percent))) => *percent = Some(n),
+                    (Update::Ready, _) => self.quit(),
+                    (Update::Failed(e), _) => {
+                        self.update = None;
+                        self.notice = Some((true, format!("Could not update: {e}")));
+                    }
+                    _ => {}
+                },
                 Msg::Dialog(d) => self.dialog = d,
                 Msg::Picked { output: false, path } => self.send(Cmd::Load(path)),
                 Msg::Picked { output: true, path } => self.set("MainTabModel", "output", path.to_string_lossy().into()),
@@ -540,6 +558,9 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn page_body(&mut self, ui: &mut Ui, model: &str, mut path: Vec<String>, names: Vec<String>, cards: Vec<usize>, children: Vec<String>, scrolled: bool) {
+        if self.native && model == "FilteringModel" && path == ["Crop/Resize"] {
+            self.sizes(ui);
+        }
         self.groups(ui, model, names);
         for i in cards {
             self.filter(ui, i, false);
@@ -913,28 +934,25 @@ impl App {
             if let Some(k) = picked {
                 self.kind = k;
             }
+            let favorites = (0..self.filters.len()).filter(|&i| self.favorite(i)).count();
+            let mut only = self.kind == simple::FAVORITES;
+            if ui.toggle_value(&mut only, format!("{} ({favorites})", simple::FAVORITES)).changed() {
+                self.kind = if only { simple::FAVORITES.into() } else { String::new() };
+            }
             ui.toggle_value(&mut self.only_on, format!("Only enabled ({})", active.len()));
         });
         if self.search.trim().is_empty() && self.kind.is_empty() && !self.only_on {
             return false;
         }
-        let mut hits: Vec<(bool, usize)> = (0..self.filters.len())
+        let hits: Vec<usize> = (0..self.filters.len())
             .filter(|i| !self.only_on || active.contains(i))
-            .filter(|&i| self.kind.is_empty() || self.filters[i].tab.last() == Some(&self.kind))
-            .filter_map(|i| {
-                let f = &self.filters[i];
-                let switch = &self.models["FilteringModel"][f.switch];
-                // Below its first line the help lists every parameter.
-                let about = format!("{} {} {}", f.label, switch.name.trim_start_matches("vsUse"), switch.tip.lines().next().unwrap_or(""));
-                matches(&about, &self.search).then(|| (!matches(&f.label, &self.search), i))
-            })
+            .filter(|&i| self.kind.is_empty() || self.filters[i].tab.last() == Some(&self.kind) || self.kind == simple::FAVORITES && self.favorite(i))
             .collect();
-        // Those with the words in their own name come first.
-        hits.sort();
+        let hits = self.searched(hits);
         if hits.is_empty() {
-            ui.label(RichText::new("No filters.").weak());
+            ui.label(RichText::new(self.nothing()).weak());
         }
-        scroll(ui, |ui| hits.into_iter().for_each(|(_, i)| self.filter(ui, i, true)));
+        scroll(ui, |ui| hits.into_iter().for_each(|i| self.filter(ui, i, true)));
         true
     }
 
@@ -957,6 +975,7 @@ impl App {
                     opened = on;
                     self.set(M, &switch.name, on.to_string());
                 }
+                self.star(ui, i);
                 if searching {
                     ui.label(RichText::new(category).small().weak());
                 }
@@ -1173,6 +1192,39 @@ impl App {
                 ui.button("Close").clicked()
             });
             self.credits = !(closed.inner || closed.should_close());
+        }
+        if let Some((new, percent)) = self.update.clone() {
+            egui::Modal::new(egui::Id::unique("update")).show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.heading(format!("Transmuta {} is available", new.version));
+                ui.label(format!("You have {}.", update::VERSION));
+                ui.hyperlink_to("What is new", &new.page);
+                ui.add_space(8.0);
+                if let Some(n) = percent {
+                    ui.add(egui::ProgressBar::new(n as f32 / 100.0).show_percentage());
+                    ui.label(if cfg!(target_os = "macos") { "Then this window closes and the new version opens: drag it to Applications." } else { "Then Transmuta closes and opens again." });
+                    return;
+                }
+                // Its programs are replaced, and they are in use.
+                let busy = self.runs.iter().any(Run::active);
+                if busy {
+                    ui.label(RichText::new("A conversion is running. Update when it is done.").color(ACCENT));
+                }
+                ui.horizontal(|ui| {
+                    if new.file.is_none() {
+                        if ui.button("Open the download page").clicked() {
+                            ctx.open_url(egui::OpenUrl::new_tab(&new.page));
+                            self.update = None;
+                        }
+                    } else if ui.add_enabled(!busy, egui::Button::new("Update now")).clicked() {
+                        self.update = Some((new.clone(), Some(0)));
+                        update::get(new, self.out.clone());
+                    }
+                    if ui.button("Later").clicked() {
+                        self.update = None;
+                    }
+                });
+            });
         }
         if self.ask_close {
             egui::Modal::new(egui::Id::unique("close")).show(ctx, |ui| {
@@ -1395,10 +1447,6 @@ fn heading(ui: &mut Ui, text: &str) {
 }
 
 /// Whether every word is somewhere in the text.
-fn matches(text: &str, words: &str) -> bool {
-    let text = text.to_lowercase();
-    words.to_lowercase().split_whitespace().all(|w| text.contains(w))
-}
 
 /// Returns the new value once the person has finished changing it.
 fn widget(ui: &mut Ui, model: &str, f: &Field, edits: &mut HashMap<String, String>, width: f32, slider: bool) -> Option<String> {
@@ -1623,11 +1671,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_and_search_words() {
+    fn numbers_and_decimals() {
         assert_eq!([number(0.5, 2), number(3.0, 1), number(100.0, 0), number(0.0, 2)], ["0.5", "3", "100", "0"]);
         let step = |step| Field { step, ..parse_fields(&serde_json::json!({"values": {"a": {}}}), &HashMap::new(), &HashMap::new()).remove(0) }.decimals();
         assert_eq!([1.0, 0.1, 0.25, 0.01].map(step), [0, 1, 2, 2]);
-        assert!(matches("NNEDI3 field interpolation", "field nned") && matches("x", " ") && !matches("NNEDI3", "nnedi x"));
     }
 
     #[test]

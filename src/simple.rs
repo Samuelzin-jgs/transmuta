@@ -1,6 +1,7 @@
 //! The simple window: recipes, filters as cards with presets, and every setting with its explanation beside it.
 use crate::*;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 pub const PICTURE: &str = "Picture";
@@ -11,6 +12,8 @@ const PAGES: [&str; 5] = [PICTURE, "Size", "Format", "Sound", "Extras"];
 /// Pages that need the whole window.
 const WIDE: [&str; 4] = ["Queue", ERRORS, "Settings", SCRIPT];
 const NONE: &str = "None";
+/// Among the kinds of filter, those the person marked with a star.
+pub const FAVORITES: &str = "Favorites";
 
 /// Values by parameter; what is missing has its default.
 type Values = BTreeMap<String, String>;
@@ -112,17 +115,22 @@ pub struct State {
     naming: Option<(String, String)>,
     /// The person's own presets, per filter.
     mine: BTreeMap<String, BTreeMap<String, Values>>,
+    /// Filters marked with a star.
+    pub favorites: BTreeSet<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        let mine = std::fs::read(own_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        State { page: PICTURE, adding: false, naming: None, mine }
+        let read = |name| std::fs::read(own_file(name)).unwrap_or_default();
+        State { page: PICTURE, adding: false, naming: None, mine: serde_json::from_slice(&read(PRESETS)).unwrap_or_default(), favorites: serde_json::from_slice(&read(STARRED)).unwrap_or_default() }
     }
 }
 
-fn own_file() -> PathBuf {
-    std::env::home_dir().unwrap_or_default().join(".config/transmuta/presets.json")
+const PRESETS: &str = "presets.json";
+const STARRED: &str = "favorites.json";
+
+fn own_file(name: &str) -> PathBuf {
+    std::env::home_dir().unwrap_or_default().join(".config/transmuta").join(name)
 }
 
 /// What a click on a filter's card asks for.
@@ -315,20 +323,60 @@ impl App {
             }
             Act::Save(key, name, v) => {
                 self.simple.mine.entry(key).or_default().insert(name, v);
-                self.keep_mine();
+                self.keep(PRESETS, serde_json::to_string_pretty(&self.simple.mine));
             }
             Act::Forget(key, name) => {
                 self.simple.mine.entry(key).or_default().remove(&name);
-                self.keep_mine();
+                self.keep(PRESETS, serde_json::to_string_pretty(&self.simple.mine));
             }
         }
     }
 
-    fn keep_mine(&mut self) {
-        let file = own_file();
-        let text = serde_json::to_string_pretty(&self.simple.mine).unwrap_or_default();
+    /// The star that makes a filter a favorite.
+    pub fn star(&mut self, ui: &mut Ui, i: usize) {
+        let key = self.filter_key(i);
+        let on = self.simple.favorites.contains(&key);
+        let (space, r) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+        // Drawn, because the font has no star.
+        let color = if on { ACCENT } else if r.hovered() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+        let point = |n: usize| space.center() + Vec2::angled(n as f32 * std::f32::consts::PI / 5.0 - std::f32::consts::FRAC_PI_2) * if n % 2 == 0 { 7.0 } else { 3.0 };
+        let points: Vec<_> = (0..10).map(point).collect();
+        if on {
+            for n in 0..10 {
+                ui.painter().add(egui::Shape::convex_polygon(vec![space.center(), points[n], points[(n + 1) % 10]], color, egui::Stroke::NONE));
+            }
+        }
+        ui.painter().add(egui::Shape::closed_line(points, egui::Stroke::new(1.0, color)));
+        let label = if on { "Remove from the favorites" } else { "Add to the favorites" };
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, "Favorite"));
+        if r.on_hover_text(label).clicked() {
+            if !self.simple.favorites.remove(&key) {
+                self.simple.favorites.insert(key);
+            }
+            self.keep(STARRED, serde_json::to_string_pretty(&self.simple.favorites));
+        }
+    }
+
+    /// Those of these filters that answer the search, best first.
+    pub fn searched(&self, among: Vec<usize>) -> Vec<usize> {
+        let text = |i: usize| format!("{} {}", self.filters[i].tab.last().map_or("", String::as_str), self.what(i));
+        search::search(&self.search, among.into_iter().map(|i| (i, self.filter_key(i), self.filters[i].label.clone(), text(i))).collect())
+    }
+
+    /// What an empty list of filters says.
+    pub fn nothing(&self) -> &'static str {
+        if self.kind == FAVORITES && self.simple.favorites.is_empty() { "No favorites yet. Click the star of a filter to keep it here." } else { "No filters." }
+    }
+
+    pub fn favorite(&self, i: usize) -> bool {
+        self.simple.favorites.contains(&self.filter_key(i))
+    }
+
+    fn keep(&mut self, name: &str, text: serde_json::Result<String>) {
+        let file = own_file(name);
+        let text = text.unwrap_or_default();
         if let Err(e) = std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(&file, text)) {
-            self.notice = Some((true, format!("Could not save the preset: {}: {e}", file.display())));
+            self.notice = Some((true, format!("Could not save {}: {e}", file.display())));
         }
     }
 
@@ -427,6 +475,7 @@ impl App {
                         if ui.small_button("Remove").clicked() {
                             act = Some(Act::Remove(i));
                         }
+                        self.star(ui, i);
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&label).strong().color(ACCENT)).truncate()));
                     });
                 });
@@ -527,7 +576,7 @@ impl App {
         kinds.sort();
         kinds.dedup();
         ui.horizontal_wrapped(|ui| {
-            for (kind, text) in [(String::new(), "Suggested".to_string())].into_iter().chain(kinds.into_iter().map(|k| (k.clone(), k))) {
+            for (kind, text) in [(String::new(), "Suggested".to_string()), (FAVORITES.into(), format!("{FAVORITES} ({})", (0..self.filters.len()).filter(|&i| self.favorite(i)).count()))].into_iter().chain(kinds.into_iter().map(|k| (k.clone(), k))) {
                 if ui.add(egui::Button::new(RichText::new(text).small()).selected(self.kind == kind)).clicked() {
                     self.kind = kind;
                 }
@@ -535,21 +584,20 @@ impl App {
         });
         let searching = !self.search.trim().is_empty();
         let order = |i: usize| KNOWN.1.iter().position(|a| a.key == self.filter_key(i)).unwrap_or(usize::MAX);
-        let mut hits: Vec<(usize, usize)> = (0..self.filters.len())
+        let mut hits: Vec<usize> = (0..self.filters.len())
             .filter(|&i| {
                 let f = &self.filters[i];
                 let kind = f.tab.last().map_or("", String::as_str);
-                (if self.kind.is_empty() { searching || about(&self.filter_key(i)).is_some() } else { self.kind == kind })
-                    && matches(&format!("{} {} {kind} {}", f.label, self.filter_key(i), self.what(i)), &self.search)
+                if self.kind.is_empty() { searching || about(&self.filter_key(i)).is_some() } else { self.kind == kind || self.kind == FAVORITES && self.favorite(i) }
             })
-            .map(|i| (order(i), i))
             .collect();
-        hits.sort();
+        hits.sort_by_key(|&i| order(i));
+        let hits = self.searched(hits);
         if hits.is_empty() {
-            ui.label(RichText::new("No filters.").weak());
+            ui.label(RichText::new(self.nothing()).weak());
         }
         let mut act = None;
-        for (_, i) in hits {
+        for i in hits {
             let on = self.models[FILTERS][self.filters[i].switch].value == "true";
             card(ui, "", |ui| {
                 ui.horizontal(|ui| {
@@ -557,6 +605,7 @@ impl App {
                         if ui.button(if on { "Remove" } else { "Add" }).clicked() {
                             act = Some(if on { Act::Remove(i) } else { Act::Add(i) });
                         }
+                        self.star(ui, i);
                         let title = RichText::new(self.name(i)).strong();
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(if on { title.color(ACCENT) } else { title }).truncate()));
                     });
@@ -646,6 +695,12 @@ impl App {
     }
 
     fn size(&mut self, ui: &mut Ui) {
+        self.sizes(ui);
+        self.settings(ui, FILTERS, &["Crop/Resize"]);
+    }
+
+    /// Ready sizes for the result, in both windows.
+    pub fn sizes(&mut self, ui: &mut Ui) {
         let get = |n: &str| self.field(FILTERS, n).map(|f| f.value.clone()).unwrap_or_default();
         let number = |n: &str| get(n).parse::<f64>().unwrap_or(0.0);
         let now = [get("resizeWidth"), get("resizeHeight"), get("outputPar"), get("squarePixels")];
@@ -703,7 +758,6 @@ impl App {
                 self.set(FILTERS, field, v);
             }
         }
-        self.settings(ui, FILTERS, &["Crop/Resize"]);
     }
 
     fn format(&mut self, ui: &mut Ui) {

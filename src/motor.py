@@ -801,6 +801,10 @@ def enums(func, args):
 FIELD_ORDER = {"field": 2, "order": 0}
 
 
+# Filters that want a number for every plane (left alone, treated) and not a list of planes.
+PER_PLANE = {"rdfl.ReduceFlicker": (0, 1), "vcm.SaltPepper": (0, 1), "vcm.Veed": (0, 1), "fmtc.bitdepth": (2, 3), "fmtc.matrix": (2, 3), "fmtc.resample": (2, 3)}
+
+
 def call(key, clip, args, gpu):
     if key == "QTGMC":
         from vsdeinterlace import QTempGaussMC
@@ -831,6 +835,15 @@ def call(key, clip, args, gpu):
             (a, u), (b, v) = next(pair for pair in zip(table, table[1:]) if s <= pair[1][0])
             args["cstr"] = u + (v - u) * (s - a) / (b - a)
         return f(clip, **args)
+    if "planes" in args:
+        chosen = args["planes"] if isinstance(args["planes"], list) else [args["planes"]]
+        if key in PER_PLANE:
+            args["planes"] = [PER_PLANE[key][n in chosen] for n in range(clip.format.num_planes)]
+        elif key == "placebo.Deband":
+            args["planes"] = sum(1 << n for n in chosen)
+    if name == "TTempSmooth":
+        # Looking for scene changes takes a plugin that no longer exists.
+        args.setdefault("scthresh", 0)
     if name == "FFT3D":
         # Blocks may overlap by half at most, and two sliders do not know of each other.
         for size, over in (("bw", "ow"), ("bh", "oh")):
