@@ -50,7 +50,7 @@ impl Field {
             _ => (f64::MIN, f64::MAX),
         };
         let (min, max) = if self.max > 1000.0 { (self.min.max(from), self.max.min(to)) } else { (self.min, self.max) };
-        let sane = self.kind == Kind::Text && min > f64::MIN && max < f64::MAX || matches!(self.kind, Kind::Int | Kind::Float) && max - min <= 1000.0;
+        let sane = self.kind == Kind::Text && min > f64::MIN && max < f64::MAX || matches!(self.kind, Kind::Int | Kind::Float) && max - min <= 2000.0;
         (sane && min < max && self.elements.is_empty()).then_some((min, max))
     }
 

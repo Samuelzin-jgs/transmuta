@@ -79,7 +79,7 @@ mod tests {
         for (query, first) in [
             ("mc temporal denoise", "vsdenoise.mc_degrain"),
             ("MCTemporalDenoise", "vsdenoise.mc_degrain"),
-            ("smdegrain", "vsdenoise.mc_degrain"),
+            ("mdegrain", "vsdenoise.mc_degrain"),
             ("motion noise", "vsdenoise.mc_degrain"),
             ("cnr2", "zsmooth.Cnr4"),
             ("chroma deflicker", "zsmooth.Cnr4"),

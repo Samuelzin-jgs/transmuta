@@ -40,6 +40,12 @@ ORDER = {"Deinterlacing": 10, "Blocks and artefacts": 20, "Noise": 30, "Halos": 
 # Names that say what the filter does, where the plugin's own name does not.
 TITLES = dict(line.split(": ", 1) for line in """
 YCDelay: Y/C delay (chroma shift)
+SMDegrain: Motion-compensated denoise and sharpen (SMDegrain)
+SpotLess: Remove dust and spots (SpotLess)
+Stabilize: Stabilize a shaky picture
+Antialias: Antialiasing (daa, santiag)
+FrameRate: Smooth frame rate conversion
+Tweak: Brightness, contrast, colour (Tweak)
 QTGMC: QTGMC deinterlacer
 vsdeinterlace.deblend: Deblend
 vsdeinterlace.sivtc: Simple inverse telecine (SIVTC)
@@ -330,7 +336,7 @@ def explain(filters):
             name = p["name"]
             found = known.get(f"{function}.{name}".lower()) or known.get(name) or known.get(name.rpartition("__")[2])
             doc = re.sub(r"^Type: \S+\s*", "", p["tip"])
-            p["label"], p["tip"] = (found[0], f"{found[1]}\n{doc}".strip()) if found else (name.replace("__", ": ").replace("_", " "), doc)
+            p["label"], p["tip"] = (found[0], f"{found[1]}\n{doc}".strip()) if found else (name[:1].upper() + name[1:].replace("__", ": ").replace("_", " "), doc)
 
 
 ON_OFF = re.compile(r"""(?x)chroma|scalep|hp|prefer_props|fulls?|fulld|tffd?|use_shared_memory|zmean|ucubic|cost3|show|constant|autogamma|autolevel|norow|d[hw]
@@ -340,7 +346,9 @@ ON_OFF = re.compile(r"""(?x)chroma|scalep|hp|prefer_props|fulls?|fulld|tffd?|use
     |modify_duration|extend|inverse_tone_mapping|gamut_expansion|dynamic_peak_detection|debug|scale|luma|stabilize|mask_first_plane|metric|contra""")
 # Upper ends for what has none: they only say how far the slider goes, any number can be typed.
 GUESS = [(re.compile(p), r) for p, r in (
-    (r"fps\w*|format|frames?|first|last|[xywh]|src_\w+|width|height|left|right|top|bottom|border_\w|sar|dar|\w*lap_?\w*file|frame_\w+|total\w*|lut3d_size", None),
+    (r"src_(left|top)", (-50, 50)), (r"left|right|top|bottom|border_\w", (0, 400)), (r"(src_|frame_)?(width|height)|w|h", (0, 4096)), (r"src_m(ax|in)", (0, 10000)),
+    (r"[xy]", (0, 1000)), (r"[sd]ar", (0.5, 3)), (r"fps", (1, 240)), (r"min|max|m(in|ax)_(in|out)|v[01]|sense", (0, 255)), (r"mdiff", (0, 20)), (r"\w+_damping", (3, 6)),
+    (r"fps\w+|format|frames?|first|last|\w*lap_?\w*file|total\w*|lut3d_size", None),
     (r"device\w*|gpu_id", (0, 3)), (r"num_streams|gpu_thread", (1, 8)), (r"\w*threads|ncpu", (0, 32)),
     (r"opt", (0, 4)), (r"range(_in)?", (0, 1)), (r"noise_restore", (0, 1)), (r"mode", (0, 24)), (r"seed", (0, 1000)),
     (r"thscd1", (0, 400)), (r"thscd2", (0, 100)), (r"thsad\w*", (0, 1500)), (r"tr", (0, 6)),
@@ -356,6 +364,14 @@ QTGMC_RANGE = {
     "prefilter__sc_threshold": (0, 1), "prefilter__limit": (0, 20), "prefilter__strength": (0, 5), "analyze__force_tr": (0, 6), "denoise__tr": (0, 6), "sharpen__strength": (0, 2),
     "sharpen__offset": (0, 2), "sharpen__thin": (0, 1), "back_blend__scale": (0, 8), "sharpen_limit__radius": (0, 5), "sharpen_limit__clamp": (0, 20),
     "motion_blur__fps_divisor": (1, 8),
+}
+
+
+# What a name alone does not tell. A pair of numbers takes one number for both.
+OWN_RANGE = {
+    "vsdenoise.deblock_qed": {"quant": [0, 60, 1], "alpha": [-20, 20, 1], "beta": [-20, 20, 1]}, "vsdeinterlace.vfm": {"y": [0, 100, 1]}, "neo_smo.F3kdb": {"y": [0, 64, 0.5]},
+    "neo_smo.DegrainMedian": {"limit": [0, 50, 0.5]}, "zsmooth.DegrainMedian": {"limit": [0, 50, 0.5]},
+    "lghost.LGhost": {"shift": [-100, 100, 1], "intensity": [-127, 127, 1]},
 }
 
 
@@ -386,6 +402,8 @@ def choices():
         "blksize": ["8", "16", "32", "64"],
         "blockx": ["4", "8", "16", "32", "64"],
         "blocky": ["4", "8", "16", "32", "64"],
+        "channels": ["auto", "YUV", "Y", "UV", "RGB"],
+        "profile": ["fast", "lc = low complexity", "np = normal", "high", "vn = very noisy"],
     }
     for n in ("matrix", "transfer", "primaries", "chromaloc"):
         out[n + "_in"], out[n + "_in_s"] = out[n], out[n + "_s"]
@@ -403,10 +421,13 @@ def friendly(filters):
             of, name = p.pop("of", ""), p["name"].rpartition("__")[2]
             if p["type"] != "text":
                 continue
+            if name in OWN_RANGE.get(f["key"], {}):
+                p["range"] = OWN_RANGE[f["key"]][name]
+                continue
             ends, listed = table.get(name, ([None, None], False))
             array, of = of.endswith("[]"), of.removesuffix("[]")
             whole = of == "int"
-            if name in picks and (of == "data") == (name.endswith("_s") or name in ("dither_type", "resample_filter_uv", "filter")) and not (name == "matrix" and listed):
+            if name in picks and (of == "data") == (name.endswith("_s") or name in ("dither_type", "resample_filter_uv", "filter", "channels", "profile")) and not (name == "matrix" and listed):
                 p["values"] = picks[name]
             elif of == "bool":
                 p["values"] = ["true = on", "false = off"]
@@ -427,6 +448,9 @@ def friendly(filters):
                     default = None
                 low, high = ends
                 guess = next((r for pattern, r in GUESS if pattern.fullmatch(name)), ())
+                if name == "h" and not whole:
+                    # The strength of non-local means, not a height.
+                    guess = (0, 20)
                 if not plugin and default and guess and not guess[1] / 100 <= default <= guess[1]:
                     guess = ()
                 if guess and guess[0] == 0 and default and default > 0:
@@ -448,7 +472,7 @@ def friendly(filters):
                 if whole and high - low <= 8 and re.fullmatch("(?i).*(mode|type|algo|method|function|csp).*", name):
                     p["values"] = [str(n) for n in range(int(low), int(high) + 1)]
                 elif low < high:
-                    p["range"] = [low, high, 1 if whole else min(1, 10.0 ** math.floor(math.log10(min((high - low) / 100, abs(default or high) / 5))))]
+                    p["range"] = [low, high, 1 if whole else 0.25 if name in ("src_left", "src_top") else min(1, 10.0 ** math.floor(math.log10(min((high - low) / 100, abs(default or high) / 5))))]
 
 
 def enum_of(annotation):
@@ -514,10 +538,11 @@ def describe():
         params += python_params(getattr(QTempGaussMC, s), s + "__")
     by_preset = {n for p in PRESETS for n in preset_args(p)}
     out.append({"key": "QTGMC", "tab": "Deinterlacing", "tip": inspect.cleandoc(QTempGaussMC.__doc__ or ""), "params": params})
-    out.append({"key": "YCDelay", "tab": "Colour", "tip": "Moves the colour against the picture, as needed for tapes whose colour comes late (chroma shift). The luma is not touched.", "params": [
-        {"name": n, "tip": f"In pixels of the picture, fractions too. Above 0 the colour goes {way}.", "default": "0", "type": "text", "values": [], "required": False, "range": [-16, 16, 0.25]}
-        for n, way in (("horizontal", "right, below 0 left"), ("vertical", "down, below 0 up"))
-    ] + [{"name": "move", "tip": "Which colour planes to move.", "default": "both", "type": "enum", "values": ["both", "U", "V"], "required": False}]})
+    for key, (_, tab, tip, params) in OWN.items():
+        out.append({"key": key, "tab": tab, "tip": tip, "params": [
+            {"name": name, "tip": text, "default": default, "type": "text", "values": [], "required": False}
+            | ({"range": takes} if not isinstance(takes[0], str) else {"values": list(takes), "type": "text" if isinstance(takes, tuple) else "enum"})
+            for name, default, takes, text in params]})
     for module, tab in SETS.items():
         m = __import__(module)
         for name in sorted(getattr(m, "__all__", None) or dir(m)):
@@ -789,6 +814,131 @@ def yc_delay(clip, horizontal=0, vertical=0, move="both"):
     return core.std.ShufflePlanes([clip, clip if move == "V" else moved, clip if move == "U" else moved], [0, 1, 2], vs.YUV)
 
 
+def vectors(clip, distances, blksize=16, pel=2):
+    """What MVTools needs: the clip prepared, and the movement from later and earlier frames, for each distance."""
+    prepared = core.mv.Super(clip, pel=pel)
+    return prepared, [[core.mv.Analyse(prepared, isb=back, delta=d, blksize=blksize, overlap=blksize // 2) for back in (True, False)] for d in distances]
+
+
+def smdegrain(clip, tr=2, thsad=300, thsad_colour=150, contrasharp=True, prefilter="minblur", interlaced=False):
+    from vsdenoise import Prefilter, mc_degrain
+    from vsrgtools import contrasharpening
+
+    def clean(c):
+        done = mc_degrain(c, tr=tr, thsad=(thsad, thsad_colour), prefilter=Prefilter[prefilter.upper()])
+        return contrasharpening(done, c) if contrasharp else done
+
+    if not interlaced:
+        return clean(clip)
+    fields = core.std.SeparateFields(clip, tff=clip.get_frame(0).props.get("_FieldBased", 2) == 2)
+    done = core.std.Interleave([clean(fields[::2]), clean(fields[1::2])])
+    return core.std.CopyFrameProps(core.std.DoubleWeave(core.std.CopyFrameProps(done, fields))[::2], clip)
+
+
+def spotless(clip, frames=1, thsad=10000, blksize=8):
+    """Every frame between its neighbours, moved to where it is: what shows in only one of them is dirt."""
+    prepared, found = vectors(clip, range(1, frames + 1), blksize)
+    moved = [[core.mv.Compensate(clip, prepared, v, thsad=thsad) for v in pair] for pair in found]
+    row = [pair[1] for pair in reversed(moved)] + [clip] + [pair[0] for pair in moved]
+    return core.zsmooth.TemporalMedian(core.std.Interleave(row), radius=frames, scenechange=0)[frames :: len(row)]
+
+
+def stabilize(clip, smoothness=1.0, max_move=16, borders="mirror", zoom=1.0):
+    # By default it trusts little of what it measures on soft or noisy pictures, and does nothing.
+    data = core.mv.DepanEstimate(clip, trust=0, dxmax=max_move, dymax=max_move)
+    # The lower the frequency that still passes, the steadier. Method 1 looks at both sides of a frame, so it does not matter from where it is played.
+    return core.mv.DepanStabilise(clip, data, cutoff=1 / smoothness, dxmax=max_move, dymax=max_move, initzoom=zoom, method=1, mirror=15 if borders == "mirror" else 0)
+
+
+def antialias(clip, method="daa", passes=1):
+    for _ in range(passes):
+        if method == "daa":
+            both = core.znedi3.nnedi3(core.std.SetFieldBased(clip, 2), field=3)
+            mean = core.std.Merge(both[::2], both[1::2])
+            sharp = core.std.MakeDiff(mean, core.zsmooth.RemoveGrain(mean, 11 if clip.width > 1100 else 20))
+            done = core.std.MergeDiff(mean, core.zsmooth.Repair(sharp, core.std.MakeDiff(clip, mean), 13))
+        else:
+            done = clip
+            for _ in range(2):
+                # Twice the lines, then back: once for each direction.
+                double = core.std.Transpose(core.znedi3.nnedi3(core.std.SetFieldBased(done, 0), field=0, dh=True))
+                done = core.resize.Spline36(double, width=double.width // 2, src_left=0.5)
+        clip = core.std.CopyFrameProps(done, clip)
+    return clip
+
+
+def frame_rate(clip, fps=60, method="flow"):
+    from fractions import Fraction
+    rate = Fraction(str(fps))
+    if abs(round(rate * 1001 / 1000) * 1000 / 1001 - rate) < 0.001 and rate.denominator > 1:
+        # 23.976 means 24000/1001.
+        rate = Fraction(round(rate * 1001 / 1000) * 1000, 1001)
+    if not clip.fps:
+        raise ValueError("needs a constant frame rate")
+    if not 1 <= rate <= 1000:
+        raise ValueError("fps must be from 1 to 1000")
+    prepared, [(later, earlier)] = vectors(clip, [1])
+    make = core.mv.FlowFPS if method == "flow" else core.mv.BlockFPS
+    return make(clip, prepared, later, earlier, num=rate.numerator, den=rate.denominator)
+
+
+def tweak(clip, brightness=0, contrast=1.0, gamma=1.0, saturation=1.0, hue=0):
+    f = clip.format
+    if f.color_family == vs.RGB:
+        raise ValueError("needs YUV")
+    unit = 1 / 255 if f.sample_type == vs.FLOAT else 1 << (f.bits_per_sample - 8)
+    # Floating point has no room for black and white margins: it goes from 0 to 1.
+    low, span = (0, 255 * unit) if f.sample_type == vs.FLOAT or clip.get_frame(0).props.get("_Range") == 1 else (16 * unit, 219 * unit)
+    luma = f"x {low} - {span} / {contrast} * {brightness / 100} +"
+    if gamma != 1:
+        luma += f" 0 max {1 / gamma} pow"
+    luma = core.std.Expr(core.std.ShufflePlanes(clip, 0, vs.GRAY), f"{luma} {span} * {low} +")
+    if f.color_family == vs.GRAY:
+        return luma
+    middle = 0 if f.sample_type == vs.FLOAT else 128 * unit
+    u, v = (core.std.ShufflePlanes(clip, n, vs.GRAY) for n in (1, 2))
+    c, s = saturation * math.cos(math.radians(hue)), saturation * math.sin(math.radians(hue))
+    turned = lambda a, b: core.std.Expr([u, v], f"x {middle} - {a} * y {middle} - {b} * + {middle} +")
+    return core.std.ShufflePlanes([luma, turned(c, s), turned(-s, c)], [0, 0, 0], vs.YUV, clip)
+
+
+# Filters made here: function, kind, what it does, and its parameters (name, default, range or choices, what it does). Choices as a tuple allow others.
+OWN = {
+    "YCDelay": (yc_delay, "Colour", "Moves the colour against the picture, as needed for tapes whose colour comes late (chroma shift). The luma is not touched.", [
+        ("horizontal", "0", [-16, 16, 0.25], "In pixels of the picture, fractions too. Above 0 the colour goes right, below 0 left."),
+        ("vertical", "0", [-16, 16, 0.25], "In pixels of the picture, fractions too. Above 0 the colour goes down, below 0 up."),
+        ("move", "both", ["both", "U", "V"], "Which colour planes to move.")]),
+    "SMDegrain": (smdegrain, "Noise", "Removes noise by following the movement over several frames, then gives back the sharpness that was lost.", [
+        ("tr", "2", [1, 6, 1], "Frames looked at before and after each one. More removes more noise and takes longer."),
+        ("thsad", "300", [50, 1500, 10], "How different two blocks may be and still be mixed. Higher removes more noise and may smear."),
+        ("thsad_colour", "150", [50, 1500, 10], "The same for the colour."),
+        ("contrasharp", "true", ["true", "false"], "Gives back the sharpness lost, never more than the source had."),
+        ("prefilter", "minblur", ["none", "minblur", "gauss", "nlmeans", "bm3d"], "Cleans a copy that is used only to find the movement. Helps when the noise is strong."),
+        ("interlaced", "false", ["true", "false"], "For video that stays interlaced: treats the two fields apart.")]),
+    "SpotLess": (spotless, "Others", "Removes dust, dirt and spots that show in a single frame, and follows the movement so that moving things stay.", [
+        ("frames", "1", [1, 3, 1], "Frames looked at before and after each one. More also removes dirt that lasts longer, and may erase fast small things."),
+        ("thsad", "10000", [500, 20000, 100], "How different a block may be and still be cleaned. Lower protects fast movement and leaves more dirt."),
+        ("blksize", "8", ["8", "16", "32"], "Size of the blocks that are followed. Larger is faster and suits large pictures.")]),
+    "Stabilize": (stabilize, "Others", "Calms the shake of a handheld camera and the weave of scanned film.", [
+        ("smoothness", "1", [0.5, 10, 0.1], "Higher is steadier. Too high fights with movements that the camera makes on purpose."),
+        ("max_move", "16", [1, 100, 1], "The most the picture may be moved, in pixels."),
+        ("borders", "mirror", ["mirror", "black"], "What fills the edges that become free."),
+        ("zoom", "1", [1, 1.2, 0.01], "Enlarges the picture a little, which hides the edges.")]),
+    "Antialias": (antialias, "Aliasing", "Smooths stair steps on slanted lines.", [
+        ("method", "daa", ["daa", "santiag"], "daa keeps more detail. santiag is stronger and a little softer."),
+        ("passes", "1", [1, 4, 1], "How many times it is applied.")]),
+    "FrameRate": (frame_rate, "Frames and subtitles", "Changes the frame rate by making new frames in between, so that movement stays smooth. The duration stays the same.", [
+        ("fps", "60", ("24000/1001 = 23.976", "24", "25", "30000/1001 = 29.97", "30", "48", "50", "60000/1001 = 59.94", "60", "120"), "The new frame rate. Others can be typed."),
+        ("method", "flow", ["flow", "blocks"], "flow: smoother. blocks: rougher, but thin things tear less.")]),
+    "Tweak": (tweak, "Colour", "Sets brightness, contrast, gamma, saturation and hue.", [
+        ("brightness", "0", [-50, 50, 1], "Above 0 lighter, below 0 darker."),
+        ("contrast", "1", [0, 3, 0.01], "1 is unchanged."),
+        ("gamma", "1", [0.2, 4, 0.01], "Above 1 opens the shadows, below 1 closes them. Black and white stay."),
+        ("saturation", "1", [0, 3, 0.01], "1 is unchanged, 0 is black and white."),
+        ("hue", "0", [-180, 180, 1], "Turns the colours, in degrees.")]),
+}
+
+
 def enums(func, args):
     """Names of enum members become members."""
     for p in params_of(inspect.unwrap(func)):
@@ -813,8 +963,8 @@ def call(key, clip, args, gpu):
             enums(getattr(QTempGaussMC, stage), part)
             args.update({f"{stage}__{n}": v for n, v in part.items()})
         return qtgmc(clip, gpu, **args)
-    if key == "YCDelay":
-        return yc_delay(clip, **args)
+    if key in OWN:
+        return OWN[key][0](clip, **args)
     space, name = key.split(".")
     if "placebo" in key and (sys.platform == "darwin" or not card()):
         # Without a card libplacebo ends the whole process, and on macOS it does not find the one that is there.
@@ -828,6 +978,9 @@ def call(key, clip, args, gpu):
     if space in SETS:
         f = getattr(__import__(space), name)
         enums(f, args)
+        for p in params_of(inspect.unwrap(f)):
+            if isinstance(p.default, tuple) and isinstance(args.get(p.name), (int, float)):
+                args[p.name] = (args[p.name],) * len(p.default)
         if name == "fine_sharp" and "cstr" not in args:
             # Its own way to choose this needs a Python package that is not in the runtime. The same table, with straight lines.
             table = [(0, 0), (0.5, 0.1), (1, 0.6), (2, 0.9), (2.5, 1), (3, 1.1), (3.5, 1.15), (4, 1.2), (8, 1.249), (255, 1.5)]
