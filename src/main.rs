@@ -1202,7 +1202,7 @@ impl App {
                 ui.add_space(8.0);
                 if let Some(n) = percent {
                     ui.add(egui::ProgressBar::new(n as f32 / 100.0).show_percentage());
-                    ui.label(if cfg!(target_os = "macos") { "Then this window closes and the new version opens: drag it to Applications." } else { "Then Transmuta closes and opens again." });
+                    ui.label(if cfg!(target_os = "macos") { "Then Transmuta closes and opens again. If macOS does not allow it, drag the new version to Applications." } else { "Then Transmuta closes and opens again." });
                     return;
                 }
                 // Its programs are replaced, and they are in use.
