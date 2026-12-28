@@ -91,13 +91,13 @@ def tags():
     return set(subprocess.run([PYTHON, "-c", code], check=True, capture_output=True, text=True).stdout.split())
 
 
-def environment():
+def environment(flags=""):
     # Some plugins ask for the libdir, which the file in the package lacks.
     there = PACKAGES / "vapoursynth"
     text = (there / "pkgconfig/vapoursynth.pc").read_text(encoding="utf-8")
     (TMP / "vapoursynth.pc").write_text(text.replace("prefix=${pcfiledir}/..", f"prefix={there.as_posix()}\nlibdir=${{prefix}}"), encoding="utf-8")
     paths = [str(TMP), os.environ.get("PKG_CONFIG_PATH", "")]
-    return os.environ | {"PKG_CONFIG_PATH": os.pathsep.join(p for p in paths if p), "CXXFLAGS": f'{os.environ.get("CXXFLAGS", "")} -I{PACKAGES / "vapoursynth/include"}{"" if WIN else " -Wno-narrowing -flax-vector-conversions"}'.strip()}
+    return os.environ | {"PKG_CONFIG_PATH": os.pathsep.join(p for p in paths if p), "CXXFLAGS": f'{os.environ.get("CXXFLAGS", "")} -I{PACKAGES / "vapoursynth/include"}{"" if WIN else " -Wno-narrowing" + flags}'.strip()}
 
 
 def build(repo, ref):
@@ -150,7 +150,8 @@ def add(line):
             if url.endswith(".whl") and any("-".join(["py3", "none", t]) in fits for t in url[:-4].split("-")[-1].split(".")):
                 return pip(url)
         try:
-            return pip(f"git+https://github.com/{repo}@{ref}" + (f"#subdirectory={folder}" if folder else ""), env=environment())
+            return pip(f"git+https://github.com/{repo}@{ref}" + (f"#subdirectory={folder}" if folder else ""),
+                       env=environment(" -flax-vector-conversions" if repo == "Selur/aWarpSharpMT" else ""))  # Its ARM code needs it, and neo-fft does not build with it.
         except subprocess.CalledProcessError:
             print("Not a Python package at this version, building it as it is", flush=True)
     if kind == "archive":
