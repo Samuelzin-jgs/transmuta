@@ -710,7 +710,7 @@ impl Native {
         p.at(&SIZE, "resizeGroupBox");
         p.slide("resizeWidth", "Width", "", (16.0, 4096.0, 2.0), "Empty: unchanged, or follows the height.");
         p.slide("resizeHeight", "Height", "", (16.0, 4096.0, 2.0), "Empty: unchanged, or follows the width.");
-        p.list("resizeKernel", "Method", &["Spline36", "Spline64", "Lanczos", "Bicubic", "Bilinear", "Point"], "Spline36", "");
+        p.list("resizeKernel", "Method", &["Spline36", "Spline64", "Lanczos", "Bicubic", "Bilinear", "Point", "NNEDI3"], "Spline36", "How the new pixels are made. NNEDI3 is a neural network that keeps lines sharp and free of steps when enlarging; it is slow without a graphics card. Where the picture gets smaller, Spline36 does it.");
         p.flag("squarePixels", "Convert to square pixels", false, "Resizes so that the PAR of the output is 1:1.");
         p.at(&SIZE, "expandGroupBox");
         p.text("expand", "Size with borders", "", "Centres the picture on a black canvas, for example 1920x1080.");
@@ -856,7 +856,7 @@ impl Native {
         p.text("suffix", "Name ending", " - converted", "");
         p.list("container", "Container", &["mkv", "mp4", "mov", "webm", "avi", "ts"], "mkv", "For the next files.");
         p.at(&["Config"], "Processing");
-        p.flag("gpu", "QTGMC on the graphics card", true, "Uses the GPU for motion search and interpolation. Turn it off if it fails.");
+        p.flag("gpu", "QTGMC and NNEDI3 on the graphics card", true, "Uses the GPU for motion search, interpolation and enlarging. Turn it off if it fails.");
         p.flag("autoDeinterlace", "Enable QTGMC for interlaced video", true, "");
         p.list("reader", "Video reader", &["auto", "L-SMASH", "BestSource", "FFMS2"], "auto", "auto: L-SMASH, or BestSource for a variable frame rate. An odd width or height always uses BestSource.\nBestSource is the most exact and the slowest to open.");
         self.insert(CONFIG, p.done());
@@ -1275,7 +1275,10 @@ impl Native {
             chain.push((50, format!("clip = core.std.Crop(clip, {}, {}, {}, {})", sides[0], sides[1], sides[2], sides[3])));
         }
         if (w, h) != (v.width - sides[0] - sides[1], v.height - sides[2] - sides[3]) {
-            chain.push((50, format!("clip = core.resize.{}(clip, {w}, {h})", get("resizeKernel"))));
+            chain.push((50, match get("resizeKernel") {
+                "NNEDI3" => format!("clip = motor.enlarge(clip, {w}, {h}{})", if self.on(CONFIG, "gpu") { ", gpu=True" } else { "" }),
+                kernel => format!("clip = core.resize.{kernel}(clip, {w}, {h})"),
+            }));
         }
         if let Some(t) = self.given(FILTER, "expand") {
             let (a, b) = t.split_once('x').and_then(|(a, b)| Some((a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?))).ok_or("Size with borders: use 1920x1080")?;

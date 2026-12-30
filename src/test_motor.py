@@ -114,6 +114,16 @@ noisy = core.grain.Add(still, var=10, uvar=6, seed=5)
 for given in ({}, {"interlaced": "true"}, {"prefilter": "gauss"}, {"contrasharp": "false"}):
     assert far(still, motor.apply(noisy, "SMDegrain", given)) < 0.8 * far(still, noisy), given
 wide = core.std.BoxBlur(core.grain.Add(core.std.BlankClip(still, length=2), var=3000, uvar=3000, seed=1), hradius=4, vradius=4, hpasses=2, vpasses=2)
+# Enlarged, the picture stays where it is, on the card as on the processor; also when only one side grows.
+soft = core.std.BoxBlur(wide, hradius=8, vradius=8, hpasses=2, vpasses=2)
+half = core.resize.Spline36(soft, soft.width // 2, soft.height // 2)
+for gpu in (False, True):
+    done = motor.enlarge(half, soft.width, soft.height, gpu=gpu)
+    moved = [far(core.resize.Spline36(done, src_left=x, src_top=y), soft, 0) for x, y in ((0, 0), (0.5, 0), (-0.5, 0), (0, 0.5), (0, -0.5))]
+    assert min(moved) == moved[0], (gpu, moved)
+for size in ((half.width * 3, half.height - 8), (half.width - 8, half.height - 8), (half.width * 4 + 2, half.height * 3 + 2)):
+    done = motor.enlarge(core.std.SetFieldBased(half, 2), *size, gpu=True)
+    assert (done.get_frame(0).width, done.height, done.format.id) == (*size, half.format.id)
 for method in ("daa", "santiag"):
     # The picture stays where it is.
     done = motor.apply(wide, "Antialias", {"method": method})

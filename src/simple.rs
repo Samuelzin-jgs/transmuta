@@ -117,17 +117,20 @@ pub struct State {
     mine: BTreeMap<String, BTreeMap<String, Values>>,
     /// Filters marked with a star.
     pub favorites: BTreeSet<String>,
+    /// Filters whose card stays while they are switched off.
+    paused: BTreeSet<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
         let read = |name| std::fs::read(own_file(name)).unwrap_or_default();
-        State { page: PICTURE, adding: false, naming: None, mine: serde_json::from_slice(&read(PRESETS)).unwrap_or_default(), favorites: serde_json::from_slice(&read(STARRED)).unwrap_or_default() }
+        State { page: PICTURE, adding: false, naming: None, mine: serde_json::from_slice(&read(PRESETS)).unwrap_or_default(), favorites: serde_json::from_slice(&read(STARRED)).unwrap_or_default(), paused: serde_json::from_slice(&read(PAUSED)).unwrap_or_default() }
     }
 }
 
 const PRESETS: &str = "presets.json";
 const STARRED: &str = "favorites.json";
+const PAUSED: &str = "paused.json";
 
 fn own_file(name: &str) -> PathBuf {
     std::env::home_dir().unwrap_or_default().join(".config/transmuta").join(name)
@@ -137,6 +140,8 @@ fn own_file(name: &str) -> PathBuf {
 enum Act {
     Add(usize),
     Remove(usize),
+    /// Off and on again, with its card and settings in place.
+    Switch(usize, bool),
     Preset(usize, Values),
     /// Asks for the name of a new preset.
     Name(String),
@@ -307,9 +312,29 @@ impl App {
         self.set(FILTERS, &name, on.to_string());
     }
 
+    fn pause(&mut self, i: usize, on: bool) {
+        let key = self.filter_key(i);
+        if if on { self.simple.paused.insert(key) } else { self.simple.paused.remove(&key) } {
+            self.keep(PAUSED, serde_json::to_string_pretty(&self.simple.paused));
+        }
+    }
+
+    /// The filters with a card: those in use and those only switched off.
+    fn listed(&self) -> Vec<usize> {
+        let on = self.active_filters();
+        (0..self.filters.len()).filter(|i| on.contains(i) || self.simple.paused.contains(&self.filter_key(*i))).collect()
+    }
+
     fn act(&mut self, act: Act) {
         match act {
-            Act::Remove(i) => self.switch(i, false),
+            Act::Remove(i) => {
+                self.pause(i, false);
+                self.switch(i, false);
+            }
+            Act::Switch(i, on) => {
+                self.pause(i, !on);
+                self.switch(i, on);
+            }
             Act::Name(key) => self.simple.naming = Some((key, String::new())),
             Act::Preset(i, v) => self.use_values(i, &v),
             Act::Add(i) => {
@@ -386,9 +411,9 @@ impl App {
 
     /// A recipe only decides about cleaning; interlacing depends on the file.
     fn cook(&mut self, steps: &[(String, String)]) {
-        for i in self.active_filters() {
+        for i in self.listed() {
             if !self.deinterlacer(i) && !steps.iter().any(|s| s.0 == self.filter_key(i)) {
-                self.switch(i, false);
+                self.act(Act::Remove(i));
             }
         }
         for (key, preset) in steps {
@@ -443,7 +468,7 @@ impl App {
                 }
             });
         });
-        let mut on = self.active_filters();
+        let mut on = self.listed();
         let place = |i: &usize| self.field(FILTERS, &format!("vs{}GimmickPosition", self.filter_key(*i))).and_then(|f| f.value.parse::<i32>().ok()).unwrap_or(50);
         on.sort_by_key(place);
         if on.is_empty() {
@@ -467,6 +492,7 @@ impl App {
         let names = |list: &[usize]| list.iter().map(|&n| self.models[FILTERS][n].name.clone()).collect::<Vec<_>>();
         let (basic, advanced) = (names(&self.filters[i].basic), names(&self.filters[i].advanced));
         let now = self.values(i);
+        let mut on = self.active_filters().contains(&i);
         let mut act = None;
         ui.push_id(&key, |ui| {
             card(ui, "", |ui| {
@@ -476,9 +502,19 @@ impl App {
                             act = Some(Act::Remove(i));
                         }
                         self.star(ui, i);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(&label).strong().color(ACCENT)).truncate()));
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let title = RichText::new(&label).strong();
+                            if ui.checkbox(&mut on, "").on_hover_text("Turns only this filter off and on again. Its settings stay.").changed() {
+                                act = Some(Act::Switch(i, on));
+                            }
+                            ui.add(egui::Label::new(if on { title.color(ACCENT) } else { title.weak() }).truncate());
+                        });
                     });
                 });
+                if !on {
+                    ui.label(RichText::new("Off: the preview and the conversion do not use it.").small().weak());
+                    return;
+                }
                 ui.label(RichText::new(self.what(i)).small().weak());
                 self.presets(ui, i, &key, now, &mut act);
                 // Without a hint, the first ones: plugins put what matters in front.
@@ -707,8 +743,18 @@ impl App {
         let size = self.source.as_ref().map_or((0, 0), |s| s.size);
         let pixel = number("inputParW") / number("inputParH").max(1.0);
         let crop = (size.0 as f64 - number("cropLeft") - number("cropRight"), size.1 as f64 - number("cropTop") - number("cropBottom"));
-        let mut new: Option<[String; 4]> = None;
+        let kernel = get("resizeKernel");
+        let (mut new, mut way): (Option<[String; 4]>, Option<&str>) = (None, None);
         card(ui, "Size of the result", |ui| {
+            ui.label("Enlarge with").on_hover_text("NNEDI3 is a neural network that keeps lines sharp and free of steps. It is slow without a graphics card.\nMore methods are under \"Method\" below.");
+            ui.horizontal_wrapped(|ui| {
+                for (name, text) in [("Spline36", "Spline36 (fast)"), ("NNEDI3", "NNEDI3 (sharper lines)")] {
+                    if ui.add(egui::Button::new(text).selected(kernel == name)).clicked() {
+                        way = Some(name);
+                    }
+                }
+            });
+            ui.add_space(4.0);
             ui.label("Same shape as the source");
             ui.horizontal_wrapped(|ui| {
                 for (text, height) in [("As it is", ""), ("480", "480"), ("720 (HD)", "720"), ("1080 (Full HD)", "1080"), ("2160 (4K)", "2160")] {
@@ -752,6 +798,9 @@ impl App {
                 ui.label(RichText::new(format!("This changes the proportions from {before:.2}:1 to {after:.2}:1. Right if the source is marked wrong, as with widescreen tapes. Otherwise it stretches the picture: crop it first or choose another shape.")).color(ACCENT));
             }
         });
+        if let Some(name) = way {
+            self.set(FILTERS, "resizeKernel", name.into());
+        }
         if let Some(to) = new {
             for (field, v) in ["resizeWidth", "resizeHeight", "outputPar", "squarePixels"].into_iter().zip(to) {
                 self.edits.remove(&format!("{FILTERS}/{field}"));
