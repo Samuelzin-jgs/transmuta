@@ -850,6 +850,34 @@ def stabilize(clip, smoothness=1.0, max_move=16, borders="mirror", zoom=1.0):
     return core.mv.DepanStabilise(clip, data, cutoff=1 / smoothness, dxmax=max_move, dymax=max_move, initzoom=zoom, method=1, mirror=15 if borders == "mirror" else 0)
 
 
+@functools.cache
+def nnedi3_card():
+    if not card():
+        return False
+    try:
+        core.nnedi3vk.NNEDI3(core.std.BlankClip(format=vs.YUV420P8, width=128, height=96, length=1), field=1, dh=True).get_frame(0)
+        return True
+    except Exception as e:
+        print(f"This graphics card cannot run NNEDI3, the processor does it: {e}", file=sys.stderr)
+        return False
+
+
+def enlarge(clip, width, height, gpu=False):
+    """Doubles with NNEDI3 as often as needed, then goes to the size."""
+    def doubled(now, goal):
+        # From 480 to 2160 lines, 1920 are enough: 3840 took twice the memory and time for the last tenth.
+        while goal > now * 1.15:
+            now *= 2
+        return min(now, goal)
+
+    between = doubled(clip.width, width), doubled(clip.height, height)
+    if between[0] > clip.width or between[1] > clip.height:
+        from vsaa import NNEDI3
+        # The library's own setting takes twice the time.
+        clip = NNEDI3(nns=3, qual=1, gpu=gpu and nnedi3_card()).scale(clip, *between)
+    return core.resize.Spline36(clip, width, height)
+
+
 def antialias(clip, method="daa", passes=1):
     for _ in range(passes):
         if method == "daa":
