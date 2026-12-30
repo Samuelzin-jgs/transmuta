@@ -194,6 +194,10 @@ struct Video {
     par: (i64, i64),
     fps: (i64, i64),
     vfr: bool,
+    /// Every field in a packet of its own, as television sends it. L-SMASH mixes them up.
+    fields: bool,
+    /// Time of the first picture in the file.
+    start: f64,
     frames: u64,
     /// "progressive", "tff" or "bff".
     scan: &'static str,
@@ -278,6 +282,7 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
         (_, t) if t == 1 => "tff",
         _ => "bff",
     };
+    let fields = scan != "progressive" && (rate(real) / rate(fps) - 2.0).abs() < 0.001;
     let color = ["color_range", "color_space", "color_primaries", "color_transfer"].map(|k| text(&s[k])).map(|c| if c == "unknown" { String::new() } else { c });
     let par = pair(&s["sample_aspect_ratio"], ':');
     let size = (s["width"].as_i64().unwrap_or(0), s["height"].as_i64().unwrap_or(0));
@@ -288,7 +293,10 @@ fn read_media(path: &Path, wanted: usize) -> Res<Media> {
         odd: (size.0 | size.1) & 1 == 1,
         par: if par.0 > 0 && par.1 > 0 { par } else { (1, 1) },
         fps,
-        vfr: rate(real) > 0.0 && (rate(real) / rate(fps) - 1.0).abs() > 0.001,
+        // Twice the rate means fields, not a variable rate.
+        vfr: rate(real) > 0.0 && !fields && (rate(real) / rate(fps) - 1.0).abs() > 0.001,
+        fields,
+        start: seconds(&s["start_time"]),
         frames: s["nb_frames"].as_str().and_then(|n| n.parse().ok()).unwrap_or((duration * rate(fps)).round() as u64),
         scan,
         deep: ["9", "10", "12", "14", "16", "f32"].iter().any(|b| text(&s["pix_fmt"]).trim_end_matches("le").trim_end_matches("be").ends_with(b)),
@@ -858,7 +866,7 @@ impl Native {
         p.at(&["Config"], "Processing");
         p.flag("gpu", "QTGMC and NNEDI3 on the graphics card", true, "Uses the GPU for motion search, interpolation and enlarging. Turn it off if it fails.");
         p.flag("autoDeinterlace", "Enable QTGMC for interlaced video", true, "");
-        p.list("reader", "Video reader", &["auto", "L-SMASH", "BestSource", "FFMS2"], "auto", "auto: L-SMASH, or BestSource for a variable frame rate. An odd width or height always uses BestSource.\nBestSource is the most exact and the slowest to open.");
+        p.list("reader", "Video reader", &["auto", "L-SMASH", "BestSource", "FFMS2"], "auto", "auto: L-SMASH, BestSource for a variable frame rate, or FFMS2 for television recordings with separate fields. An odd width or height always uses BestSource.\nBestSource is the most exact and the slowest to open.");
         self.insert(CONFIG, p.done());
 
         let mut p = Page::default();
@@ -1243,6 +1251,7 @@ impl Native {
             // The others stop at such a size.
             _ if v.odd => "BestSource",
             "auto" if v.vfr => "BestSource",
+            "auto" if v.fields => "FFMS2",
             "auto" => "L-SMASH",
             r => r,
         };
@@ -1250,7 +1259,7 @@ impl Native {
         let _ = match reader {
             // A variable rate becomes constant here, so that the sound stays in step.
             "BestSource" => writeln!(s, "clip = core.bs.VideoSource({file}, track={}, cachepath={index}, fpsnum={}, fpsden={})", v.index, if v.vfr { v.fps.0 } else { -1 }, v.fps.1),
-            "FFMS2" => writeln!(s, "clip = core.ffms2.Source({file}, track={}, cachefile={index} + '.ffindex')", v.index),
+            "FFMS2" => writeln!(s, "clip = motor.begin(core.ffms2.Source({file}, track={}, cachefile={index} + '.ffindex'), {})", v.index, v.start),
             _ => writeln!(s, "clip = core.lsmas.LWLibavSource({file}, stream_index={}, cachefile={index} + '.lwi')", v.index),
         };
         if v.odd {
@@ -1912,6 +1921,9 @@ mod tests {
             assert_eq!((before.resolution(), after.resolution()), ([720, 480], [720, 480 - crop.parse::<usize>().unwrap() / 2 * 2]));
         }
         n.set(FILTER, "cropTop", "0").unwrap();
+        n.set(CONFIG, "reader", "FFMS2").unwrap();
+        n.preview(3, 1, 0).unwrap();
+        n.set(CONFIG, "reader", "auto").unwrap();
         // The preview shows the new shape of the result, and the file's own for the original.
         n.set(FILTER, "outputPar", "2:1").unwrap();
         n.preview(3, 1, 0).unwrap();

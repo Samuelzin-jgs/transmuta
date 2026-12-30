@@ -114,6 +114,8 @@ noisy = core.grain.Add(still, var=10, uvar=6, seed=5)
 for given in ({}, {"interlaced": "true"}, {"prefilter": "gauss"}, {"contrasharp": "false"}):
     assert far(still, motor.apply(noisy, "SMDegrain", given)) < 0.8 * far(still, noisy), given
 wide = core.std.BoxBlur(core.grain.Add(core.std.BlankClip(still, length=2), var=3000, uvar=3000, seed=1), hradius=4, vradius=4, hpasses=2, vpasses=2)
+timed = core.std.FrameEval(still, lambda n: core.std.SetFrameProps(still, _AbsoluteTime=100 + n / 25))
+assert [len(motor.begin(timed, t)) for t in (100, 100.08, 0, 500)] == [24, 22, 24, 24]
 # Enlarged, the picture stays where it is, on the card as on the processor; also when only one side grows.
 soft = core.std.BoxBlur(wide, hradius=8, vradius=8, hpasses=2, vpasses=2)
 half = core.resize.Spline36(soft, soft.width // 2, soft.height // 2)

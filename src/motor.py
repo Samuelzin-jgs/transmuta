@@ -850,6 +850,13 @@ def stabilize(clip, smoothness=1.0, max_move=16, borders="mirror", zoom=1.0):
     return core.mv.DepanStabilise(clip, data, cutoff=1 / smoothness, dxmax=max_move, dymax=max_move, initzoom=zoom, method=1, mirror=15 if borders == "mirror" else 0)
 
 
+def begin(clip, start):
+    """Without what FFMS2 repeats in the place of pictures that a recording lost at its beginning: the sound would come too early."""
+    late = start - 0.5 / float(clip.fps or 25)
+    first = next((n for n in range(min(60, clip.num_frames)) if clip.get_frame(n).props.get("_AbsoluteTime", start) >= late), 0)
+    return clip[first:]
+
+
 @functools.cache
 def nnedi3_card():
     if not card():
